@@ -71,6 +71,12 @@ From that point on, you just talk to your agent:
 
 Your agent pulls the full speaker-attributed transcript straight from your Mac and gets to work. Zero copy-pasting.
 
+> **Don't worry, Vecta won't accidentally rewrite production while you're still in the elevator.**
+>
+> Vecta is strictly pull-only (read-only for your transcripts). It never pushes commands to your agent, never kicks off background tasks on its own, and won't turn a sarcastic *"what if we rewrite everything in Rust?"* into a rogue PR before lunch. Nothing happens until **you** open your agent and tell it which recording to pull and what to do.
+>
+> Better yet, the Agent API hands over only the raw `[MM:SS]` speaker-attributed timeline (never compressed Qwen 3.5 summaries), and the bundled skill makes your agent run a **Decision Check** quoting both what was agreed and what got shot down with timestamps before touching a single line of code.
+
 ![Vecta and Claude Code local API workflow](docs/assets/screenshots/claude-code.png)
 
 ### 6. Built as a local platform for smart recorders
@@ -92,10 +98,10 @@ When enabled in **Settings → AI Agents**, Vecta listens only on loopback (`htt
 | --- | --- |
 | `GET /v1/health` | App status, version, and build number |
 | `GET /v1/recordings` | List recordings (`q`, `from`, `to`, `has_transcript`, `has_audio`, `limit`, `offset`) with speaker names and status flags |
-| `GET /v1/recordings/{id}` | Full recording metadata, speaker-attributed transcript, and summary |
-| `GET /v1/recordings/{id}/transcript` | Clean transcript (`?format=json`, `text`, or `md`) with timestamps and confirmed speaker names |
-| `GET /v1/search?q=...` | Full-text search across titles, utterances, and summaries |
-| `POST /v1/recordings/{id}/transcribe` | Queue local transcription (and optional summary) for any downloaded recording |
+| `GET /v1/recordings/{id}` | Full recording metadata, speaker list, segments, and raw transcript |
+| `GET /v1/recordings/{id}/transcript` | Clean raw transcript (`?format=json`, `text`, or `md`) with `[MM:SS]` timestamps and confirmed speaker names |
+| `GET /v1/search?q=...` | Full-text search across recording titles and spoken segments |
+| `POST /v1/recordings/{id}/transcribe` | Queue local offline transcription + speaker diarization for any downloaded recording |
 
 Turning off **Library indexing and AI search** in **Settings → Processing** eliminates background indexing overhead while keeping the local Agent API fully operational.
 
