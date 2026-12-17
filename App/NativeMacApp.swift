@@ -694,10 +694,10 @@ import NotePinTransport
 
     func importDroppedAudio(_ urls: [URL]) {
         guard let library, !importingAudio, purgingRecording == nil else { return }
-        let allowed = Set(["mp3", "m4a", "wav", "aiff", "aif", "caf", "ogg", "opus"])
+        let allowed = NativeLibraryController.supportedImportExtensions
         let valid = urls.filter { $0.isFileURL && allowed.contains($0.pathExtension.lowercased()) }
         guard !valid.isEmpty else {
-            status = VL.text("Неподдерживаемый формат файла. Поддерживаются MP3, M4A, WAV, AIFF, CAF, OGG и Opus.")
+            status = VL.text("Неподдерживаемый формат файла. Поддерживаются MP3, M4A, MP4, MOV, WAV, AIFF, CAF, OGG и Opus.")
             return
         }
         importingAudio = true
@@ -752,9 +752,9 @@ import NotePinTransport
         guard library != nil, !importingAudio, purgingRecording == nil else { return }
         let panel = NSOpenPanel()
         panel.title = VL.text("Импорт аудиозаписи")
-        panel.allowedContentTypes = [.mp3, .mpeg4Audio, .wav, .aiff, .audio]+[UTType(filenameExtension:"ogg"),UTType(filenameExtension:"opus")].compactMap{$0}
+        panel.allowedContentTypes = [.mp3, .mpeg4Audio, .mpeg4Movie, .quickTimeMovie, .wav, .aiff, .audio] + [UTType(filenameExtension: "ogg"), UTType(filenameExtension: "opus"), UTType(filenameExtension: "m4v")].compactMap { $0 }
         panel.allowsMultipleSelection = false
-        panel.message = VL.text("MP3, M4A, WAV, AIFF, CAF, OGG / Opus. Оригинал сохранится; обработка AI запускается отдельно.")
+        panel.message = VL.text("MP3, M4A, MP4, MOV, WAV, AIFF, CAF, OGG / Opus. Оригинал сохранится; обработка AI запускается отдельно.")
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url, let self, let library = self.library else { return }
             self.importingAudio = true

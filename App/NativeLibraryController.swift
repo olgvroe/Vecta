@@ -233,9 +233,13 @@ struct NativeDeletedRecording: Codable, Identifiable {
         return published
     }
 
+    static let supportedImportExtensions: Set<String> = ["mp3", "m4a", "mp4", "mov", "m4v", "wav", "aiff", "aif", "caf", "ogg", "opus"]
+    static let videoImportExtensions: Set<String> = ["mp4", "mov", "m4v"]
+
     func importAudio(_ source: URL) async throws -> NativeRecordingIdentity {
         try Task.checkCancellation()
-        guard ["mp3", "m4a", "wav", "aiff", "aif", "caf", "ogg", "opus"].contains(source.pathExtension.lowercased()) else {
+        let ext = source.pathExtension.lowercased()
+        guard Self.supportedImportExtensions.contains(ext) else {
             throw NativeLibraryError.invalidAudio
         }
         let access = source.startAccessingSecurityScopedResource()
@@ -248,36 +252,68 @@ struct NativeDeletedRecording: Codable, Identifiable {
             if deletedRecordings.contains(where: { $0.identity == identity }) { try restoreRecording(identity) }
             return identity
         }
-        let ogg=["ogg","opus"].contains(source.pathExtension.lowercased())
-        let folder=recordingStore.audioDirectory(serialNumber:identity.serialNumber)
-        let destination=folder.appendingPathComponent("1."+(ogg ? "mp3":source.pathExtension.lowercased()))
-        let copyTask=Task.detached(priority:.utility) { ()async throws->Double in
-            let original=ogg ? folder.appendingPathComponent("original."+source.pathExtension.lowercased()):destination
-            if FileManager.default.fileExists(atPath:original.path) {
-                guard try NativeAudioPublication.digest(original)==digest else {throw NativeLibraryError.destinationExists}
+        let ogg = ["ogg", "opus"].contains(ext)
+        let video = Self.videoImportExtensions.contains(ext)
+        let folder = recordingStore.audioDirectory(serialNumber: identity.serialNumber)
+        let destinationExt = video ? "m4a" : (ogg ? "mp3" : ext)
+        let destination = folder.appendingPathComponent("1." + destinationExt)
+        let copyTask = Task.detached(priority: .utility) { () async throws -> Double in
+            if video {
+                // Extract only the audio track into M4A so video payloads are not duplicated in the library.
+                let sourceAsset = AVURLAsset(url: source)
+                guard try await sourceAsset.load(.isPlayable),
+                      !(try await sourceAsset.loadTracks(withMediaType: .audio)).isEmpty else {
+                    throw NativeLibraryError.invalidAudio
+                }
+                let srcDuration = try await sourceAsset.load(.duration).seconds
+                try AIAudioPolicy.validate(duration: srcDuration)
+                try Task.checkCancellation()
+                let staging = folder.appendingPathComponent(".video-import-" + UUID().uuidString + ".m4a")
+                defer { try? FileManager.default.removeItem(at: staging) }
+                guard let session = AVAssetExportSession(asset: sourceAsset, presetName: AVAssetExportPresetAppleM4A) else {
+                    throw NativeLibraryError.invalidAudio
+                }
+                session.outputURL = staging
+                session.outputFileType = .m4a
+                await session.export()
+                try Task.checkCancellation()
+                guard session.status == .completed else {
+                    throw session.error ?? NativeLibraryError.invalidAudio
+                }
+                guard try NativeAudioPublication.digest(source) == digest else { throw NativeLibraryError.audioChanged }
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    guard try NativeAudioPublication.digest(destination) == NativeAudioPublication.digest(staging) else { throw NativeLibraryError.destinationExists }
+                } else {
+                    _ = try NativeAudioPublication.copyExclusively(staging, to: destination)
+                }
             } else {
-                _ = try NativeAudioPublication.copyExclusively(source,to:original)
-                guard try NativeAudioPublication.digest(original)==digest else {throw NativeLibraryError.audioChanged}
+                let original = ogg ? folder.appendingPathComponent("original." + ext) : destination
+                if FileManager.default.fileExists(atPath: original.path) {
+                    guard try NativeAudioPublication.digest(original) == digest else { throw NativeLibraryError.destinationExists }
+                } else {
+                    _ = try NativeAudioPublication.copyExclusively(source, to: original)
+                    guard try NativeAudioPublication.digest(original) == digest else { throw NativeLibraryError.audioChanged }
+                }
+                try Task.checkCancellation()
+                if ogg {
+                    #if canImport(NotePinAudio)
+                    // Decode to a new private file first. Existing output from an interrupted
+                    // import is retained and compared with a fresh complete conversion.
+                    let staging = folder.appendingPathComponent(".ogg-import-" + UUID().uuidString + ".mp3")
+                    defer { try? FileManager.default.removeItem(at: staging) }
+                    _ = try NativeAudioConverter.convertImportedOgg(rawURL: original, outputURL: staging, maximumDuration: AIAudioPolicy.maximumDuration)
+                    if FileManager.default.fileExists(atPath: destination.path) {
+                        guard try NativeAudioPublication.digest(destination) == NativeAudioPublication.digest(staging) else { throw NativeLibraryError.destinationExists }
+                    } else { _ = try NativeAudioPublication.copyExclusively(staging, to: destination) }
+                    #else
+                    throw NativeLibraryError.invalidAudio
+                    #endif
+                }
             }
-            try Task.checkCancellation()
-            if ogg {
-                #if canImport(NotePinAudio)
-                // Decode to a new private file first. Existing output from an interrupted
-                // import is retained and compared with a fresh complete conversion.
-                let staging=folder.appendingPathComponent(".ogg-import-"+UUID().uuidString+".mp3")
-                defer {try? FileManager.default.removeItem(at:staging)}
-                _ = try NativeAudioConverter.convertImportedOgg(rawURL:original,outputURL:staging,maximumDuration:AIAudioPolicy.maximumDuration)
-                if FileManager.default.fileExists(atPath:destination.path) {
-                    guard try NativeAudioPublication.digest(destination)==NativeAudioPublication.digest(staging) else {throw NativeLibraryError.destinationExists}
-                } else {_ = try NativeAudioPublication.copyExclusively(staging,to:destination)}
-                #else
-                throw NativeLibraryError.invalidAudio
-                #endif
-            }
-            let asset=AVURLAsset(url:destination)
-            guard try await asset.load(.isPlayable),!(try await asset.loadTracks(withMediaType:.audio)).isEmpty else {throw NativeLibraryError.invalidAudio}
-            let duration=try await asset.load(.duration).seconds
-            try AIAudioPolicy.validate(duration:duration);try Task.checkCancellation()
+            let asset = AVURLAsset(url: destination)
+            guard try await asset.load(.isPlayable), !(try await asset.loadTracks(withMediaType: .audio)).isEmpty else { throw NativeLibraryError.invalidAudio }
+            let duration = try await asset.load(.duration).seconds
+            try AIAudioPolicy.validate(duration: duration); try Task.checkCancellation()
             return duration
         }
         let duration=try await withTaskCancellationHandler(operation:{try await copyTask.value},onCancel:{copyTask.cancel()})

@@ -672,21 +672,61 @@ struct AIRecordingSpeakers: Codable, Equatable {
     func resolvingUnassigned(_ segments:[AISpeechSegment],alignment:AISpeakerAlignment?) -> Self {
         var value=self
         let known=segments.filter {speakerID($0).map {identities[$0] != nil} == true && $0.start.isFinite && $0.end.isFinite && $0.end>$0.start}
+        var validWords:[(start:Double,end:Double,id:String)]=[]
+        if let rawWords=alignment?.words,!rawWords.isEmpty {
+            validWords.reserveCapacity(rawWords.count)
+            var idCache=[Int:String]()
+            for word in rawWords {
+                guard let global=word.globalID,global>=0,word.start.isFinite,word.end.isFinite,word.end>word.start else {continue}
+                let id:String
+                if let cached=idCache[global] { id=cached } else {
+                    let formatted=String(format:"speaker_%03d",global+1)
+                    idCache[global]=formatted
+                    id=formatted
+                }
+                if identities[id] != nil { validWords.append((word.start,word.end,id)) }
+            }
+            validWords.sort {$0.start < $1.start}
+        }
+        var prefixMaxEnd=[Double]()
+        prefixMaxEnd.reserveCapacity(validWords.count)
+        var runningMax = -Double.infinity
+        for word in validWords {
+            if word.end > runningMax { runningMax = word.end }
+            prefixMaxEnd.append(runningMax)
+        }
         var targets=Set<String>()
         for segment in segments where speakerID(segment)==nil && segment.start.isFinite && segment.end.isFinite && segment.start>=0 && segment.end>segment.start {
-            var votes=[String:Double]()
-            for word in alignment?.words ?? [] {
-                guard let global=word.globalID,global>=0 else {continue}
-                let id=String(format:"speaker_%03d",global+1)
-                let overlap=max(0,min(segment.end,word.end)-max(segment.start,word.start))
-                if identities[id] != nil,overlap>0 {votes[id,default:0]+=overlap}
+            var voted:String?=nil
+            if !validWords.isEmpty {
+                var lo=0,hi=validWords.count
+                while lo<hi {
+                    let mid=(lo+hi)>>1
+                    if prefixMaxEnd[mid] <= segment.start { lo=mid+1 } else { hi=mid }
+                }
+                if lo < validWords.count {
+                    var votes=[String:Double]()
+                    var idx=lo
+                    while idx < validWords.count {
+                        let word=validWords[idx]
+                        if word.start >= segment.end { break }
+                        let overlap=min(segment.end,word.end)-max(segment.start,word.start)
+                        if overlap>0 { votes[word.id,default:0]+=overlap }
+                        idx+=1
+                    }
+                    voted=votes.sorted {$0.value == $1.value ? $0.key < $1.key : $0.value>$1.value}.first?.key
+                }
             }
-            let voted=votes.sorted {$0.value == $1.value ? $0.key < $1.key : $0.value>$1.value}.first?.key
-            let nearest=known.min {a,b in
-                let da=max(0,max(a.start-segment.end,segment.start-a.end)),db=max(0,max(b.start-segment.end,segment.start-b.end))
-                return da == db ? a.id<b.id:da<db
-            }.flatMap {speakerID($0)}
-            if let target=voted ?? nearest {value.assignments[String(segment.id)]=target;targets.insert(target)}
+            let target:String?
+            if let voted {
+                target=voted
+            } else {
+                target=known.min {a,b in
+                    let da=max(0,max(a.start-segment.end,segment.start-a.end)),db=max(0,max(b.start-segment.end,segment.start-b.end))
+                    return da == db ? a.id<b.id:da<db
+                }.flatMap {speakerID($0)}
+            }
+            if let target {value.assignments[String(segment.id)]=target;targets.insert(target)}
         }
         // An old generated generic label is resolvable only when every filled
         // gap has the same target. Distinct unknown people are never collapsed.

@@ -112,12 +112,12 @@ import Security
             4. Confirm to me that the skill is installed and list how many recordings are visible.
 
             API reference (Bearer token from `api.json`, except `/v1/health`):
-            - `GET /v1/health` — app status, version, build
-            - `GET /v1/recordings?q=&from=&to=&has_transcript=&has_audio=&limit=50&offset=0` — list recordings
-            - `GET /v1/recordings/{id}` — recording metadata, speaker-attributed segments, transcript and summary
-            - `GET /v1/recordings/{id}/transcript?format=text|json` — transcript with speaker names and timestamps
-            - `GET /v1/search?q=...&limit=20` — search across transcripts, titles and summaries
-            - `POST /v1/recordings/{id}/transcribe` with `{"summary": false}` — queue local transcription + speaker diarization
+            - `GET /v1/health` - app status, version, build
+            - `GET /v1/recordings?q=&from=&to=&has_transcript=&has_audio=&limit=50&offset=0` - list recordings
+            - `GET /v1/recordings/{id}` - recording metadata, speaker-attributed segments, and raw transcript
+            - `GET /v1/recordings/{id}/transcript?format=text|json` - raw transcript with speaker names and `[MM:SS]` timestamps
+            - `GET /v1/search?q=...&limit=20` - search across recording titles and spoken segments
+            - `POST /v1/recordings/{id}/transcribe` - queue local offline transcription + speaker diarization
             """
         }
         return """
@@ -139,10 +139,10 @@ import Security
         Справка по HTTP API (заголовок `Authorization: Bearer <token>` из `api.json`, кроме `/v1/health`):
         - `GET /v1/health` — статус, версия и номер билда
         - `GET /v1/recordings?q=&from=&to=&has_transcript=&has_audio=&limit=50&offset=0` — список записей
-        - `GET /v1/recordings/{id}` — полная карточка: метаданные, транскрипт со спикерами, сегменты и саммари
-        - `GET /v1/recordings/{id}/transcript?format=text|json` — чистый транскрипт со спикерами и таймкодами
-        - `GET /v1/search?q=...&limit=20` — поиск по расшифровкам, заголовкам и саммари
-        - `POST /v1/recordings/{id}/transcribe` с телом `{"summary": false}` — поставить запись на локальную расшифровку со спикерами
+        - `GET /v1/recordings/{id}` — карточка записи: метаданные, сырой транскрипт со спикерами и сегменты
+        - `GET /v1/recordings/{id}/transcript?format=text|json` — чистый сырой транскрипт со спикерами и таймкодами `[MM:SS]`
+        - `GET /v1/search?q=...&limit=20` — поиск по заголовкам и репликам расшифровок
+        - `POST /v1/recordings/{id}/transcribe` — поставить запись на локальную расшифровку со спикерами
         """
     }
 
@@ -438,24 +438,32 @@ import Security
         return iso.string(from: date)
     }
 
-    private func resolvedResult(for item: NativeLibraryItem, model: NativeMacModel, library: NativeLibraryController) async -> (result: AIProcessingResult, speakers: AIRecordingSpeakers)? {
+    private func bestLocalResult(for item: NativeLibraryItem, library: NativeLibraryController) async -> AIProcessingResult? {
         guard item.audioURL != nil, let history = try? await library.localHistory(for: item.identity) else { return nil }
-        let best = history.first(where: { !($0.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        return history.first(where: { !($0.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             ?? history.first
-        guard let best else { return nil }
-        let speakers = resolveSpeakers(for: best, root: model.processingRoot ?? model.localAI?.root)
+    }
+
+    private func resolvedResult(for item: NativeLibraryItem, model: NativeMacModel, library: NativeLibraryController) async -> (result: AIProcessingResult, speakers: AIRecordingSpeakers)? {
+        guard let best = await bestLocalResult(for: item, library: library) else { return nil }
+        let root = model.processingRoot ?? model.localAI?.root
+        let speakers = await Task.detached(priority: .userInitiated) {
+            Self.resolveSpeakers(for: best, root: root, includeAlignment: true)
+        }.value
         return (best, speakers)
     }
 
-    private func resolveSpeakers(for result: AIProcessingResult, root: URL?) -> AIRecordingSpeakers {
+    private nonisolated static func resolveSpeakers(for result: AIProcessingResult, root: URL?, includeAlignment: Bool) -> AIRecordingSpeakers {
         guard let root else { return AIRecordingSpeakers.initial(result.segments) }
         let key = SHA256.hash(data: Data((result.request.audioSHA256 + (result.request.transcriptRequestID ?? result.request.id).uuidString).utf8))
             .map { String(format: "%02x", $0) }.joined()
         let conversationStore = AIConversationStore(root: root)
-        let alignment = try? LocalAIFileStore(root: root).speakerAlignment(for: result)
-        if let recording = try? conversationStore.recording(key, segments: result.segments),
-           let voices = try? conversationStore.voices() {
-            return voices.resolving(recording, result: result, alignment: alignment, key: key)
+        if let recording = try? conversationStore.recording(key, segments: result.segments) {
+            if includeAlignment, let voices = try? conversationStore.voices() {
+                let alignment = try? LocalAIFileStore(root: root).speakerAlignment(for: result)
+                return voices.resolving(recording, result: result, alignment: alignment, key: key)
+            }
+            return recording
         }
         return AIRecordingSpeakers.initial(result.segments)
     }
@@ -502,7 +510,8 @@ import Security
         let limit = min(500, max(1, Int(request.query["limit"] ?? "50") ?? 50))
         let offset = max(0, Int(request.query["offset"] ?? "0") ?? 0)
 
-        var entries: [[String: Any]] = []
+        var prefiltered: [NativeLibraryItem] = []
+        prefiltered.reserveCapacity(library.items.count)
         for item in library.items {
             if let fromDate, item.createdAt < fromDate { continue }
             if let toDate, item.createdAt > toDate { continue }
@@ -511,13 +520,29 @@ import Security
             if !queryText.isEmpty && !item.displayTitle.lowercased().contains(queryText) && !item.title.lowercased().contains(queryText) {
                 continue
             }
-            let resolved = await resolvedResult(for: item, model: model, library: library)
-            let hasTranscript = !(resolved?.result.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            prefiltered.append(item)
+        }
+
+        let root = model.processingRoot ?? model.localAI?.root
+        var entries: [[String: Any]] = []
+        let candidates: ArraySlice<NativeLibraryItem>
+        let totalCount: Int
+        if wantTranscript == nil {
+            totalCount = prefiltered.count
+            candidates = offset < totalCount ? prefiltered[offset..<min(totalCount, offset + limit)] : []
+        } else {
+            totalCount = prefiltered.count
+            candidates = prefiltered[...]
+        }
+        let targetCount = wantTranscript == nil ? candidates.count : (offset + limit)
+        for item in candidates {
+            let best = await bestLocalResult(for: item, library: library)
+            let hasTranscript = !(best?.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !(item.local?.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if let wantTranscript, hasTranscript != wantTranscript { continue }
-            let hasSummary = !(resolved?.result.summary?.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let speakers: AIRecordingSpeakers? = best.map { Self.resolveSpeakers(for: $0, root: root, includeAlignment: false) }
             var seenSpeakers = Set<String>()
-            let speakerNames = (resolved?.speakers.identities.values.sorted { $0.id < $1.id }.map(\.displayName) ?? [])
+            let speakerNames = (speakers?.identities.values.sorted { $0.id < $1.id }.map(\.displayName) ?? [])
                 .filter { seenSpeakers.insert($0).inserted }
             var row: [String: Any] = [
                 "id": recordingKey(item.identity),
@@ -526,23 +551,30 @@ import Security
                 "title": item.displayTitle,
                 "created_at": isoString(item.createdAt),
                 "duration_seconds": item.duration,
-                "has_audio": hasAudio,
+                "has_audio": item.audioURL != nil,
                 "has_transcript": hasTranscript,
-                "has_summary": hasSummary,
                 "speakers": speakerNames
             ]
             if item.duration > 0 {
                 row["ended_at"] = isoString(item.createdAt.addingTimeInterval(item.duration))
             }
-            if let stage = resolved?.result.stage.rawValue {
+            if let stage = best?.stage.rawValue {
                 row["stage"] = stage
             }
             entries.append(row)
+            if wantTranscript != nil && entries.count >= targetCount { break }
         }
-        let total = entries.count
-        let sliced = offset < total ? Array(entries[offset..<min(total, offset + limit)]) : []
+        let sliced: [[String: Any]]
+        let reportedTotal: Int
+        if wantTranscript == nil {
+            sliced = entries
+            reportedTotal = totalCount
+        } else {
+            sliced = offset < entries.count ? Array(entries[offset..<min(entries.count, offset + limit)]) : []
+            reportedTotal = entries.count
+        }
         return .json(200, "OK", object: [
-            "total": total,
+            "total": reportedTotal,
             "offset": offset,
             "limit": limit,
             "recordings": sliced
@@ -572,21 +604,6 @@ import Security
             payload["transcript_text"] = formatted.text
             payload["segments"] = formatted.segments
             payload["speakers"] = formatted.speakerList
-            if let summary = resolved.result.summary {
-                let resolvedSummary = resolved.speakers.resolveText(summary.summary)
-                payload["summary"] = [
-                    "text": resolvedSummary,
-                    "topics": summary.topics,
-                    "decisions": summary.decisions,
-                    "tasks": summary.tasks.map { task in
-                        [
-                            "description": resolved.speakers.resolveText(task.description),
-                            "assignee": task.assignee.map { resolved.speakers.resolveText($0) } as Any,
-                            "deadline": task.deadline as Any
-                        ]
-                    }
-                ]
-            }
         } else if let legacy = item.local?.transcript, !legacy.isEmpty {
             payload["transcript_text"] = legacy
             payload["segments"] = []
@@ -647,15 +664,16 @@ import Security
         let limit = min(100, max(1, Int(request.query["limit"] ?? "20") ?? 20))
         var hits: [[String: Any]] = []
 
+        let root = model.processingRoot ?? model.localAI?.root
         for item in library.items {
             if hits.count >= limit { break }
             let titleFolded = item.displayTitle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ru_RU"))
             let titleMatch = terms.allSatisfy { titleFolded.contains($0) }
             var matchedSegments: [[String: Any]] = []
-            var summaryMatch = false
 
-            if let resolved = await resolvedResult(for: item, model: model, library: library) {
-                let rendered = resolved.speakers.rendered(resolved.result)
+            if let best = await bestLocalResult(for: item, library: library) {
+                let speakers = Self.resolveSpeakers(for: best, root: root, includeAlignment: false)
+                let rendered = speakers.rendered(best)
                 for seg in rendered.segments {
                     let textFolded = (seg.text + " " + (seg.speaker ?? "")).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ru_RU"))
                     if terms.allSatisfy({ textFolded.contains($0) }) {
@@ -669,19 +687,14 @@ import Security
                         if matchedSegments.count >= 5 { break }
                     }
                 }
-                if let summaryText = resolved.result.summary?.summary {
-                    let folded = resolved.speakers.resolveText(summaryText).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ru_RU"))
-                    summaryMatch = terms.allSatisfy { folded.contains($0) }
-                }
             }
-            if titleMatch || !matchedSegments.isEmpty || summaryMatch {
+            if titleMatch || !matchedSegments.isEmpty {
                 hits.append([
                     "id": recordingKey(item.identity),
                     "title": item.displayTitle,
                     "created_at": isoString(item.createdAt),
                     "duration_seconds": item.duration,
                     "matched_in_title": titleMatch,
-                    "matched_in_summary": summaryMatch,
                     "matches": matchedSegments
                 ])
             }
@@ -700,17 +713,11 @@ import Security
         guard item.audioURL != nil else {
             return .json(409, "Conflict", object: ["error": "audio_not_on_mac"])
         }
-        var includeSummary = false
-        if !body.isEmpty,
-           let parsed = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-           let summary = parsed["summary"] as? Bool {
-            includeSummary = summary
-        }
-        model.enqueueImportedAudio([item.identity], includeSummary: includeSummary)
+        // Agent API queues raw speech transcription + speaker diarization only.
+        model.enqueueImportedAudio([item.identity], includeSummary: false)
         return .json(202, "Accepted", object: [
             "queued": true,
-            "id": recordingKey(item.identity),
-            "summary": includeSummary
+            "id": recordingKey(item.identity)
         ])
     }
 }

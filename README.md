@@ -4,7 +4,7 @@
 
 Clip a smart voice recorder to your collar, walk into a meeting, nod thoughtfully, say *"great point"* twice, and walk back to your Mac. Vecta pulls the recording over Wi-Fi or Bluetooth automatically, transcribes it offline on Apple Silicon, figures out who said what, and hands the whole conversation straight to your AI agent. By the time you pour a coffee, your agent is already opening the PR. You are now a hardware-accelerated flesh relay for real-life conversations.
 
-[Download Vecta 1.0.0 (.dmg)](https://github.com/olgvroe/Vecta/releases/latest)
+[Download Latest Vecta (.dmg)](https://github.com/olgvroe/Vecta/releases/latest)
 · [Download 1080p Film](https://github.com/olgvroe/Vecta/releases/download/v1.0.0/Vecta-1.0-EN-3D.mp4)
 · [Changelog](CHANGELOG.md)
 
@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/88f0bef5-6193-4b90-8ad5-984c588a479f
 
 ## Install in 30 seconds (no Terminal, no `sudo`)
 
-1. Download **`Vecta-1.0.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/olgvroe/Vecta/releases/latest).
+1. Download the latest **`Vecta-*-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/olgvroe/Vecta/releases/latest).
 2. Double-click the `.dmg` and drag **Vecta** into **Applications**.
 3. Open **Vecta** from Applications.
 
@@ -45,7 +45,7 @@ Save a colleague's voice once, and Vecta recognizes them automatically in future
 ### 3. You control every switch
 Set how often Vecta syncs, turn on automatic Wi-Fi Fast Transfer for big recordings, or pick exactly what happens after sync: just download, transcribe with speakers only (skip summaries completely), or run the full pipeline.
 
-Need to transcribe an old file? Drop MP3, M4A, WAV, AIFF, CAF, OGG, or Opus files straight onto the Vecta window and run the whole queue in one click. You can also turn off background library indexing completely if you prefer zero background load.
+Need to transcribe an existing recording or video? Record in iPhone Voice Memos and AirDrop it to your Mac, or drop MP3, M4A, MP4, MOV, WAV, AIFF, CAF, OGG, or Opus files straight onto the Vecta window (audio is extracted automatically from MP4/MOV) and run the whole queue in one click. You can also turn off background library indexing completely if you prefer zero background load.
 
 ![Settings Sync and Post-Sync Automation](docs/assets/screenshots/speakers.png)
 

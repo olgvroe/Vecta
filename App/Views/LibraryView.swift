@@ -67,8 +67,8 @@ struct NativeMacView: View {
                         Ink.canvas.opacity(0.84)
                         VStack(spacing: 14) {
                             Image(systemName: "waveform.badge.plus").font(.system(size: 40, weight: .light))
-                            Text(VL.text("Отпустите аудиофайлы для импорта и расшифровки")).font(.system(size: 16, weight: .semibold))
-                            Text("MP3, M4A, WAV, AIFF, CAF, OGG, Opus").font(.system(size: 12)).foregroundColor(Ink.secondary)
+                            Text(VL.text("Отпустите аудио- или видеофайлы для импорта и расшифровки")).font(.system(size: 16, weight: .semibold))
+                            Text("MP3, M4A, MP4, MOV, WAV, AIFF, CAF, OGG, Opus").font(.system(size: 12)).foregroundColor(Ink.secondary)
                         }
                         .padding(32)
                         .background(Ink.surface)
