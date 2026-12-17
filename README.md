@@ -2,9 +2,6 @@
 
 **I accidentally invented Meat Proxy 2.0.**
 
-Meat Proxy 1.0 was you copying messages between Slack, Jira, and your AI coding agent.
-**Meat Proxy 2.0** goes one step further: now you can basically outsource yourself from live office meetings too.
-
 Clip a smart voice recorder to your collar, walk into a meeting, nod thoughtfully, say *"great point"* twice, and walk back to your Mac. Vecta pulls the recording over Wi-Fi or Bluetooth automatically, transcribes it offline on Apple Silicon, figures out who said what, and hands the whole conversation straight to your AI agent. By the time you pour a coffee, your agent is already opening the PR. You are now a hardware-accelerated flesh relay for real-life conversations.
 
 [Download Vecta 1.0.0 (.dmg)](https://github.com/olgvroe/Vecta/releases/latest)
