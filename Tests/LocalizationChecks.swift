@@ -86,7 +86,16 @@ import Foundation
         precondition(!whisperRU.acceptsSpeechCheckpoint(version:giga.speechCheckpointVersion,outputLanguage:"ru",decodingPolicy:giga.speechDecodingPolicy));checks+=1
         precondition(giga.acceptsSpeechCheckpoint(version:giga.speechCheckpointVersion,outputLanguage:"ru",decodingPolicy:giga.speechDecodingPolicy));checks+=1
         precondition(AISpeechEngineID.gigaam.modelIDs(diarization:true)==["gigaam","speaker"] && AISpeechEngineID.gigaam.modelIDs(diarization:false)==["gigaam"]);checks+=1
+        precondition(AISpeechEngineID.parakeet.modelIDs(diarization:true)==["parakeet","speaker"] && AISpeechEngineID.parakeet.modelIDs(diarization:false)==["parakeet"]);checks+=1
         precondition(AISpeechEngineID.whisper.modelIDs(diarization:true)==["whisper","tokenizer","speaker"]);checks+=1
+        precondition(AISpeechEngineID.selectableCases == [.gigaam, .parakeet]);checks+=1
+        var para=base;para.outputLanguage="en";para.speechEngine = .parakeet
+        let paraDecoded=try JSONDecoder().decode(AIProcessingRequest.self,from:JSONEncoder().encode(para))
+        precondition(paraDecoded==para && paraDecoded.selectedSpeechEngine == .parakeet);checks+=1
+        precondition(para.speechWindowSeconds == (30,3) && para.speechDecodingPolicy=="parakeet-tdt-0.6b-v3-v1");checks+=1
+        precondition(para.speechCheckpointURL(for:output) != giga.speechCheckpointURL(for:output) && !paths.contains(para.speechCheckpointURL(for:output)));checks+=1
+        precondition(para.acceptsSpeechCheckpoint(version:para.speechCheckpointVersion,outputLanguage:"en",decodingPolicy:para.speechDecodingPolicy));checks+=1
+        precondition(!para.acceptsSpeechCheckpoint(version:giga.speechCheckpointVersion,outputLanguage:"en",decodingPolicy:giga.speechDecodingPolicy));checks+=1
         var invalid=base;invalid.outputLanguage="unsupported"
         do {try invalid.validate();preconditionFailure("Invalid language accepted")} catch {checks+=1}
         print("PASS \(checks) localization/request checks: default English, preferences, catalog rendering, literal interpolation, historical request preservation and isolated speech checkpoint identities. No production preferences or user data accessed.")

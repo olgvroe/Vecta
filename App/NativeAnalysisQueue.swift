@@ -5,8 +5,8 @@ enum NativePostSyncPolicy {
     static func format(in formats:[VectaSummaryInterpretation])->VectaSummaryInterpretation {
         formats.first {$0.id == "detailed"} ?? .detailed
     }
-    static func targets(manual: Bool, automaticSummary: Bool, local: [NativeRecordingIdentity], downloaded: [NativeRecordingIdentity]) -> [NativeRecordingIdentity] {
-        (manual || automaticSummary) ? downloaded : []
+    static func targets(manual: Bool, automaticSummary: Bool, automaticTranscription: Bool = false, local: [NativeRecordingIdentity], downloaded: [NativeRecordingIdentity]) -> [NativeRecordingIdentity] {
+        (manual || automaticSummary || automaticTranscription) ? downloaded : []
     }
 }
 

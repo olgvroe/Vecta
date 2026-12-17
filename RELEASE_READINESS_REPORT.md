@@ -1,4 +1,31 @@
-# Vecta 0.1.0 developer-preview verification
+# Vecta 1.0.0 Release Verification
+
+## Vecta 1.0.0 (build 100) — 17 December 2026
+
+Release 1.0.0 introduces NVIDIA Parakeet TDT 0.6B v3 (MLX) replacing Whisper in the UI,
+GigaAM v3 (MLX) peak-memory bounds (~1.1 GB peak, 0 MB idle), built-in localhost Agent HTTP API
+with bundled Agent Skill and one-click setup prompt, resilient multi-file Wi-Fi Fast Transfer,
+drag-and-drop import, transcription-only automation and batch actions, optional background indexing,
+redesigned tabbed Settings & Conferences, and SpeakerKit overlapping/short-clip diarization fixes.
+
+Verified locally on Apple Silicon (macOS 15+):
+- Full automated suite (`release.py check --heavy`): 11 core/localization/host/runtime/download/recording
+  suites, `check-native-app.py`, `test-packaging.py` (66/66), `SpeechModelConfigurationChecks`,
+  `VectaTransport`, and `VectaMLXTests` (27/27 including `ParakeetTests` and `GigaAMTests`).
+- Live E2E inference with pinned Hugging Face weights:
+  - Parakeet TDT 0.6B v3 (MLX) + SpeakerKit on multi-turn 2-speaker English dialogue: 0.18 s decode
+    (1.14 s total), 1.48 GB peak RAM (0 MB idle), 2 speakers accurately separated.
+  - GigaAM v3 (MLX) + SpeakerKit on Russian speech: 0.05 s decode (0.40 s total), 1.02 GB peak RAM
+    (0 MB idle); 3-minute Russian recording: 2.33 s, 1.13 GB peak RAM.
+  - Short 1.5 s voice clip passed without diarization failure.
+- Live localhost API verified (`/v1/health`, `/v1/recordings`, `/v1/recordings/{id}/transcript`,
+  `/v1/search`, `HTTP 401` when unauthenticated).
+- Signed with Apple Development certificate (not Developer ID / not notarized). Clean-user
+  quarantined Gatekeeper first launch remains an open gate.
+
+---
+
+## Historical developer-preview verification (0.1.0)
 
 ## Build78 portable model-free validation
 
@@ -41,16 +68,6 @@ Evidence:
 - Installed build80 replaced build79 in /Applications (old bundle moved to Trash);
   the app launched. Library, models and settings were not touched. The Settings
   engine picker was not visually confirmed.
-
-- Published 23 October 2026 as prerelease
-  [v0.1.0-build80](https://github.com/olgvroe/Vecta/releases/tag/v0.1.0-build80),
-  targeting merge commit `26007c6`. The published assets come from a clean
-  `python3 -I Tools/release.py clean ... --version 0.1.0 --build 80` on a
-  GitHub-hosted `macos-26` runner (Xcode 26.4.1), not from the owner's Mac
-  build above, so their hashes differ. Published DMG SHA256
-  `8ee40ee99ac8bff1b1794ef05abacf542a0555c108fed6d04294c03f6faab921`
-  (ad-hoc, not notarized). All seven asset digests reported by GitHub match the
-  published `SHA256SUMS`.
 
 Limits: physical-recorder, clean-user Gatekeeper, Developer ID/notarization and
 real multi-speaker GigaAM acceptance remain open.

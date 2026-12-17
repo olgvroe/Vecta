@@ -1,219 +1,141 @@
-# Vecta
+# Vecta 1.0
 
-**Your PLAUD recordings, directly transferred and processed on your Mac.**
+**I accidentally invented Meat Proxy 2.0.**
 
-Vecta is a native Apple Silicon macOS app that connects to compatible PLAUD
-recorders over Bluetooth and local Wi-Fi Fast Transfer — without the PLAUD SDK, a
-relay website, or a recording-transfer middleman. Keep recordings in a searchable
-local library, transcribe and summarize them on your Mac, remember speakers across
-meetings, and export visual or PDF reports when you need to share the result.
+Meat Proxy 1.0 was you copying messages between Slack, Jira, and your AI coding agent.
+**Meat Proxy 2.0** goes one step further: now you can basically outsource yourself from live office meetings too.
 
-**Recording content is not sent to cloud inference, and Vecta has no cloud-inference
-fallback.** The interface supports English and Russian.
+Clip a smart voice recorder to your collar, walk into a meeting, nod thoughtfully, say *"great point"* twice, and walk back to your Mac. Vecta pulls the recording over Wi-Fi or Bluetooth automatically, transcribes it offline on Apple Silicon, figures out who said what, and hands the whole conversation straight to your AI agent. By the time you pour a coffee, your agent is already opening the PR. You are now a hardware-accelerated flesh relay for real-life conversations.
 
-[Download Vecta 0.1.0 build 80](https://github.com/olgvroe/Vecta/releases/tag/v0.1.0-build80)
-· [Installation](docs/INSTALL.md)
-· [Build from source](docs/BUILD.md)
+[Download Vecta 1.0.0 (.dmg)](https://github.com/olgvroe/Vecta/releases/latest)
+· [Download 1080p Film](https://github.com/olgvroe/Vecta/releases/download/v1.0.0/Vecta-1.0-EN-3D.mp4)
+· [Changelog](CHANGELOG.md)
 
-![English transcript with named speakers](docs/assets/screenshots/transcript.png)
+https://github.com/user-attachments/assets/88f0bef5-6193-4b90-8ad5-984c588a479f
 
-*Screenshots show the real native interface with fictional meeting data. The demo
-transcript and summaries are prepared examples, not model-quality benchmarks.*
+> Free and open source for Apple Silicon Macs (macOS 15+). No cloud servers, no subscriptions, no bots joining your calls.
 
-## A local workflow
+---
 
-Vecta implements its own **BLE and local Wi-Fi Fast Transfer**, without the PLAUD
-SDK, a relay website, or an intermediary service for recording transfer. Audio is
-received directly from the selected recorder and kept in your local library.
+## Install in 30 seconds (no Terminal, no `sudo`)
 
-Speech recognition, speaker separation, text and visual summaries, and the
-assistant run on your Mac. **No recording content is sent to cloud inference, and
-there is no cloud fallback.** You do not need Docker, a browser dashboard or a
-separate model server.
+1. Download **`Vecta-1.0.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/olgvroe/Vecta/releases/latest).
+2. Double-click the `.dmg` and drag **Vecta** into **Applications**.
+3. Open **Vecta** from Applications.
 
-Internet access is needed for initial device authorization and model downloads.
-Once your recorder is configured and the models are installed, normal recording
-transfer and processing work without Internet access. Installing another model
-or deliberately refreshing authorization may require it again.
+That's it. No Homebrew, no `sudo`, no accounts, no config files.
 
-> **Device setup:** first-time connection to a modern PLAUD recorder requires your
-> own authorized PLAUD Partner credentials. Vecta does not include shared keys or
-> provide Partner access. You can import local audio without device credentials.
-> See [setup and network boundaries](#setup-and-network-boundaries).
+*(Quick macOS note: Vecta is independent open-source software and isn't Apple-notarized yet. On first launch, macOS may pause and ask for confirmation: open **System Settings → Privacy & Security**, click **Open Anyway**, and confirm **Open**. Full details and checksums are in [docs/INSTALL.md](docs/INSTALL.md).)*
 
-## Remember who is speaking
+---
 
-Save named voice profiles and use them in later recordings. Confirm a suggested
-speaker, correct a name, or merge speaker groups while preserving saved results.
-Voice samples and profiles remain local.
+## What it actually does
 
-![Saved speaker profiles in the transcript workflow](docs/assets/screenshots/speakers.png)
+### 1. Walk back to your laptop. Everything is already there.
+Finish a meeting and sit down at your Mac. Vecta detects your recorder over Bluetooth, switches large files to direct local Wi-Fi Fast Transfer, pulls everything onto your drive, and puts your Mac right back on its normal Wi-Fi network.
 
-## Visual summaries
+On a Zoom or Google Meet call instead? Vecta records it right on your Mac: everyone on the call plus your own mic, with zero awkward recording bots joining the room.
 
-Read the main points as a visual report: decisions, responsibilities, next steps,
-quotes and relationships. Text summaries and the visual report stay with the
-recording, alongside the original transcript and processing history.
+![Vecta All Recordings](docs/assets/screenshots/library.png)
 
-![Visual summary of the fictional product-planning meeting](docs/assets/screenshots/visual-summary.png)
+### 2. Local transcription in 1 second, 0 MB RAM when idle
+No cloud uploads and no 4 GB model hogging your RAM in the background. Vecta runs native Apple Silicon MLX speech models that start in about a second, split every utterance by speaker, and immediately release memory back to **0 MB** the moment a file finishes.
 
-## PDF reports
+Save a colleague's voice once, and Vecta recognizes them automatically in future meetings. Every voice sample stays strictly on your Mac.
 
-Export a transcript, text summary, visual summary or complete report as **PDF or
-TXT**. PDF export preserves the visual layout and uses saved results; exporting
-does not start another AI job.
+![Transcript with recognized speakers](docs/assets/screenshots/transcript.png)
 
-![Native PDF export options](docs/assets/screenshots/pdf-export.png)
+### 3. You control every switch
+Set how often Vecta syncs, turn on automatic Wi-Fi Fast Transfer for big recordings, or pick exactly what happens after sync: just download, transcribe with speakers only (skip summaries completely), or run the full pipeline.
 
-[Open the fictional meeting's sample PDF](docs/assets/sample-report.pdf).
+Need to transcribe an old file? Drop MP3, M4A, WAV, AIFF, CAF, OGG, or Opus files straight onto the Vecta window and run the whole queue in one click. You can also turn off background library indexing completely if you prefer zero background load.
 
-## Automatic sync and processing
+![Settings Sync and Post-Sync Automation](docs/assets/screenshots/speakers.png)
 
-Choose a sync interval and enable automatic summaries. While Vecta is open and
-the recorder is available, new recordings can be downloaded, transcribed and
-summarized locally without starting each job by hand. You choose the summary
-formats and can pause or cancel processing.
+### 4. Offline summaries & clean PDFs when people still want a doc
+Need to send a brief to teammates? Local **Qwen 3.5** builds structured summaries and visual infographics in your own custom format and exports a clean PDF, 100% offline.
 
-Automatic sync runs **while the app is open**; Vecta is not a background service
-that continues after you quit it.
+![Visual summary report](docs/assets/screenshots/visual-summary.png)
 
-## Recording permissions
+![Native PDF export](docs/assets/screenshots/pdf-export.png)
 
-Opening Conferences does not request Screen Recording or microphone access.
-Recording permissions are checked when you choose Start; unattended conference
-recording waits for existing permissions instead of prompting in the background.
-An already authorized microphone is not requested again.
+[Open sample exported PDF](docs/assets/sample-report.pdf)
 
-Build 79 uses a stable Apple Development signing identity rather than a different
-ad-hoc code identity on each rebuild. Switching identities may require a one-time
-new macOS grant. This does not override revoked permissions, OS reminders or
-Gatekeeper, and is not Developer ID signing or notarization.
+### 5. Reports don't write code. Your agents do.
+Every Vecta install ships with a built-in localhost API (`127.0.0.1`) and a bundled **Agent Skill** right inside the app.
 
-## Startup and background behavior
+Open **Settings → AI Agents**, click **Copy agent setup prompt**, and paste it into Claude Code, Codex, Antigravity, OpenCode, or any local agent you use. Your agent installs the skill, connects to your local Vecta API, and verifies access on its own.
 
-**Launch at login** is on by default. On the first normal launch, Vecta asks macOS
-to register it as a login item; macOS may require approval. The setting shows
-the current status and how to continue.
+![Connect AI Agents in Settings](docs/assets/screenshots/automation.png)
 
-**Keep running in background** is also on by default. Closing the main window
-keeps Vecta and its work open; reopen it from the Dock, Settings or the status
-menu. Choose **Quit Vecta** or press **Command-Q** to terminate it. Turn the
-setting off if closing the window should quit the app.
+From that point on, you just talk to your agent:
 
-![Launch and background settings](docs/assets/screenshots/automation.png)
+> *"I just talked to my manager about my promotion. Grab the latest transcript from Vecta and start building what we agreed on."*
 
-## Fast transcription
+Your agent pulls the full speaker-attributed transcript straight from your Mac and gets to work. Zero copy-pasting.
 
-**Fast transcription** is on by default. While Vecta remains open—including
-when its window is closed in background mode—it may retain roughly **700 MB** of
-additional RAM so later work can start sooner. The first preparation can still
-take time. Turn it off to use the earlier per-recording transcription mode.
+![Vecta and Claude Code local API workflow](docs/assets/screenshots/claude-code.png)
 
-## Summary formats
+### 6. Built as a local platform for smart recorders
+Right out of the box, Vecta works directly with **PLAUD** smart voice recorders (and works completely standalone for local audio files and Mac call recording, with no hardware or PLAUD account required). The architecture is built as an open local platform ready for new smart voice hardware.
 
-The **Formats** sidebar lets you create and edit custom text-summary
-instructions, then select them for manual summaries, automatic processing and
-Conferences. Deleting a custom format is permanent for that definition; saved
-results and queued recipe snapshots that used it are retained.
+*(Vecta is independent open-source software, not affiliated with or endorsed by PLAUD.)*
 
-![Custom summary formats](docs/assets/screenshots/library.png)
+---
 
-## Record on your Mac
+## Technical details (for the curious)
 
-Record system audio, a Mac microphone, both together, or a selected running
-application for a conference. Recording is opt-in: choose **Start**, or explicitly
-enable automatic conference recording in Settings. macOS requests the needed
-microphone or system-audio permission for the selected source. The optional menu-bar control provides source selection and
-Start/Stop without recording automatically.
+If you want to inspect the internals, wire up custom scripts, or audit the privacy model, here is everything under the hood.
 
-## Your recording library
+### Local HTTP API (`127.0.0.1` only)
 
-Keep recordings, transcripts and different summary versions together. Search the
-library, listen to the original audio, ask the assistant about a recording, or
-ask questions across saved transcripts.
+When enabled in **Settings → AI Agents**, Vecta listens only on loopback (`http://127.0.0.1:17420`) and stores a random Bearer token in `~/Library/Application Support/Vecta/api.json` (file mode `0600`). The token is never embedded in the setup prompt.
 
+| Endpoint | Description |
+| --- | --- |
+| `GET /v1/health` | App status, version, and build number |
+| `GET /v1/recordings` | List recordings (`q`, `from`, `to`, `has_transcript`, `has_audio`, `limit`, `offset`) with speaker names and status flags |
+| `GET /v1/recordings/{id}` | Full recording metadata, speaker-attributed transcript, and summary |
+| `GET /v1/recordings/{id}/transcript` | Clean transcript (`?format=json`, `text`, or `md`) with timestamps and confirmed speaker names |
+| `GET /v1/search?q=...` | Full-text search across titles, utterances, and summaries |
+| `POST /v1/recordings/{id}/transcribe` | Queue local transcription (and optional summary) for any downloaded recording |
 
-## Requirements
+Turning off **Library indexing and AI search** in **Settings → Processing** eliminates background indexing overhead while keeping the local Agent API fully operational.
 
-- **Apple Silicon Mac, macOS 15 or later.** Intel and iOS/iPadOS are not supported.
-- **8 GB unified memory for Qwen 4B; 16 GB for Qwen 9B.** Available memory and
-  recording length still matter. The minimum is not a guarantee for every workload.
-- Several GB of free disk space for models, recordings and processing files.
-- Models are installed separately through an explicit user action.
+### On-device MLX engines
 
-Speech recognition uses either WhisperKit large-v3 Turbo (default; English and
-other languages) or Sber's GigaAM v3 on MLX (Russian speech, punctuated), chosen
-in Settings → Local AI. Both engines share SpeakerKit speaker separation and every
-downstream feature. Summaries and assistant features use MLX Qwen3.5 4B/9B. The interface is available in English and Russian;
-new processing jobs retain their selected language policy.
+Models are never bundled inside the `.dmg`. You install only the ones you want inside **Local AI**:
 
-## Install
+- **NVIDIA Parakeet TDT 0.6B v3 (MLX)** (CC-BY-4.0): default for English and 24 European languages, punctuated with word-level timestamps (~1 s cold start, ~1.5 GB peak RAM, **0 MB idle**).
+- **Sber GigaAM v3 (MLX)** (MIT): dedicated Russian speech recognition with punctuation (~1 s cold start, ~1.2 GB peak RAM, **0 MB idle**).
+- **SpeakerKit**: global speaker diarization and local voice embedding profiles shared by both engines.
+- **Qwen 3.5 4B / 9B (MLX)**: optional local text summaries, visual summaries, and recording Q&A.
 
-Download the DMG from [Releases](https://github.com/olgvroe/Vecta/releases), open it,
-and drag Vecta to Applications. Back up an existing library before replacement or
-migration.
+### Privacy & sandbox boundaries
 
-**Build 79 is a developer preview signed with Apple Development, not Developer ID,
-and is not notarized.** Gatekeeper may
-block it. Verify the release origin and checksums; if you choose to trust it, use
-Apple's documented **Privacy & Security → Open Anyway** route. Do not disable
-Gatekeeper or bypass a malware warning. See [installation instructions](docs/INSTALL.md).
+- **Zero cloud inference:** audio, transcripts, summaries, voice profiles, and embeddings never leave your Mac for inference. There is no cloud fallback.
+- **Network-denied inference workers:** both `VectaMLX` and `VectaSpeech` run inside a macOS `sandbox-exec` profile with `(deny network*)`.
+- **Explicit network uses only:** one-time PLAUD Partner device provisioning (using your own authorized Partner credentials stored in macOS Keychain; cached BLE reconnect is local), explicit pinned Hugging Face model downloads verified by file size and SHA-256, and direct local Wi-Fi AP transfer from your recorder.
 
-A clean-user, downloaded-DMG first-launch test is not claimed for this preview.
-[Verification status and limits](RELEASE_READINESS_REPORT.md) distinguish local,
-GitHub CI, physical-device and clean-user checks.
+See [SECURITY.md](SECURITY.md) for responsible disclosure.
 
-## Device support
+### Device support & requirements
 
-- **PLAUD NotePin S:** direct BLE and Fast Transfer accepted on an existing owner
-  recorder/Mac setup, including MP3 import and previous-network restoration.
-- **PLAUD Note, NotePin and Note Pro:** adapters are present; compatibility with
-  every device and firmware is not claimed.
-- **Local audio:** import recordings without a PLAUD account.
+- **Mac:** Apple Silicon (M1/M2/M3/M4), macOS 15 or later. Intel Macs and iOS/iPadOS are not supported.
+- **Memory:** 8 GB unified memory for transcription + Qwen 3.5 4B; 16 GB recommended for Qwen 3.5 9B.
+- **Verified hardware:** PLAUD NotePin S (direct BLE + pipelined multi-file Wi-Fi Fast Transfer, battery telemetry, previous-network restoration). Protocol adapters for Note, NotePin, and Note Pro are also included.
+- **Standalone mode:** Drag & drop audio import and Mac conference capture work without any external recorder.
 
-Vecta is independent software, not an official PLAUD product.
+### Build from source
 
-## Setup and network boundaries
-
-Initial Partner provisioning sends authorization and device metadata to PLAUD
-Partner endpoints. It does **not** upload recording audio, transcripts, summaries,
-voice embeddings or documents. Credentials and cached device identities are kept
-in the login Keychain; valid cached reconnection is local.
-
-Model installation downloads pinned revisions from Hugging Face and verifies
-file sizes and SHA-256. Inference workers are launched with a deny-network policy.
-Fast Transfer uses the recorder's local Wi-Fi network and restores the previous
-network afterward. It does not route audio through an Internet service.
-
-The main app is not advertised as App-Sandbox-entitled. It uses macOS permissions,
-filesystem access and bookmarks; local inference workers have a separate
-network-denying sandbox policy. Read the [security policy](SECURITY.md) before
-reporting a vulnerability. Never attach private recordings or credentials to a
-public issue.
-
-## Build and contribute
-
-Install full Xcode 26.4+ with Swift 6.3+/Metal tools, Python 3.9+, Git, make and
-curl. From the source root, using a new output directory:
+Requires Xcode 26.4+ (Swift 6.3+ and Metal toolchain), Python 3.9+, Git, `make`, and `curl`:
 
 ```sh
-python3 -I Tools/release.py build dist/Vecta-0.1.0 --version 0.1.0 --build 79
+python3 -I Tools/release.py build dist/Vecta-1.0.0 --version 1.0.0 --build 100
 ```
 
-The command builds and checks the native app, workers, codecs, relink kit and DMG.
-It does not install an app, download model weights, operate a recorder or publish
-anything. No CMake, llama.cpp, PLAUD SDK or hosted backend is required.
+This builds and verifies the native app, MLX and Speech workers, native audio codecs, LAME relink kit, and release `.dmg` without installing, downloading model weights, or publishing. See [docs/BUILD.md](docs/BUILD.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/PROVENANCE.md](docs/PROVENANCE.md).
 
-See [BUILD](docs/BUILD.md), [CONTRIBUTING](CONTRIBUTING.md), [CHANGELOG](CHANGELOG.md)
-and [source provenance](docs/PROVENANCE.md). Main branch: `main`; development:
-`develop`. Preserve user data, historical schemas and third-party notices.
+### License
 
-## License and origin
-
-Vecta is licensed under [Apache-2.0](LICENSE). It retains adaptations from the
-Apache-2.0 PinPoint baseline, with [NOTICE](NOTICE), provenance and import/rename
-ledgers. It makes no clean-room claim.
-
-Dependencies and model weights have separate licenses. Each distributed DMG
-is accompanied by matching source, component notices and a working **LAME source/object/
-relink kit**. See [dependency obligations](docs/DEPENDENCIES.md).
+Licensed under [Apache-2.0](LICENSE). Retains adaptations from the Apache-2.0 PinPoint baseline with [NOTICE](NOTICE) and provenance records. Third-party dependencies and model weights keep their own licenses; every release ships matching source, notices, and a working LAME relink kit ([docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)).

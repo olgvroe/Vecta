@@ -1,21 +1,21 @@
 # Install Vecta on macOS
 
-Developer preview for Apple Silicon, macOS 15 or later. Intel/iOS are unsupported.
-Models are not inside the DMG: install the models you need explicitly in Settings.
-Qwen4B requires at least 8 GB unified memory; Qwen9B at least 16 GB. Keep free disk
+Native macOS release for Apple Silicon, macOS 15 or later. Intel/iOS are unsupported.
+Models are not inside the DMG: install the models you need explicitly in **Local AI**.
+GigaAM v3 and Parakeet TDT v3 run on MLX with 0 MB idle RAM (~1.1–1.5 GB peak during transcription).
+Qwen3.5 4B requires at least 8 GB unified memory; Qwen3.5 9B at least 16 GB. Keep free disk
 space for recordings, model downloads and temporary processing.
 
-## Developer-preview distribution — important
+## Signing and Gatekeeper — important
 
-Build 76 is signed with an Apple Development certificate for a stable local
-identity. It is NOT Developer ID signed and NOT notarized by Apple. Earlier
-preview builds were ad-hoc signed; ordinary source/CI builds still default to
-ad-hoc unless a signing identity is explicitly supplied. A valid development
+Vecta 1.0.0 is signed with an Apple Development certificate for a stable local
+identity. It is NOT Developer ID signed and NOT notarized by Apple. Ordinary source/CI
+builds default to ad-hoc unless `VECTA_SIGNING_IDENTITY` is supplied. A development
 signature does not establish Gatekeeper acceptance. Only proceed if you
 independently trust the source and release origin.
 
-1. Obtain the DMG and SHA256SUMS from the same owner-authorized release. Compare
-   the downloaded file with `shasum -a 256 Vecta-0.1.0-build76-macOS-arm64.dmg`.
+1. Obtain `Vecta-1.0.0-macOS-arm64.dmg` and `SHA256SUMS` from the [v1.0.0 release](https://github.com/olgvroe/Vecta/releases/tag/v1.0.0).
+   Verify the download with `shasum -a 256 Vecta-1.0.0-macOS-arm64.dmg`.
 2. Open the DMG in Finder. Drag Vecta.app to Applications. If Vecta already exists,
    quit it and back up the app/library before explicitly choosing replacement.
 3. Open Vecta in Applications. macOS may refuse an unidentified/unnotarized app.
@@ -66,9 +66,7 @@ keeps the app and any current work open; reopen it from the Dock, Settings or th
 status menu. **Command-Q** or **Quit Vecta** explicitly terminates the app. If
 you turn background operation off, closing the window quits Vecta instead.
 
-Fast transcription is enabled by default and may use approximately 700 MB more
-RAM while Vecta stays open, including in background mode. Its first preparation
-can still be slow. Turn it off to return to the earlier per-recording mode.
+Speech recognition (GigaAM v3 and Parakeet TDT v3 on MLX) loads on demand in ~1 s and releases memory back to 0 MB RAM immediately after each recording finishes.
 
 ### Device, model and recording setup
 

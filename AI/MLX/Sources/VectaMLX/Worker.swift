@@ -18,6 +18,10 @@ import Tokenizers
                 try await GigaAMSpeech.run()
                 return
             }
+            if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--parakeet-speech" {
+                try await ParakeetSpeech.run()
+                return
+            }
             if CommandLine.arguments.contains("--serve-library") {
                 serving=true
                 while let line=readLine() {

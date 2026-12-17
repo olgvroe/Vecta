@@ -349,6 +349,29 @@
       "backend": "mlx"
     },
     {
+      "id": "parakeet",
+      "title": "NVIDIA Parakeet TDT 0.6B v3",
+      "variant": "MLX · 25 европейских языков",
+      "repository": "mlx-community/parakeet-tdt-0.6b-v3",
+      "revision": "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
+      "license": "CC-BY-4.0",
+      "files": [
+        {
+          "name": "config.json",
+          "url": "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15/config.json",
+          "sha256": "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c",
+          "size": 244093
+        },
+        {
+          "name": "model.safetensors",
+          "url": "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15/model.safetensors",
+          "sha256": "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592",
+          "size": 2508288736
+        }
+      ],
+      "backend": "mlx"
+    },
+    {
       "id": "qwen4b",
       "title": "Qwen3.5-4B",
       "variant": "MLX · 4-bit",

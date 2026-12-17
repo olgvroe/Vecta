@@ -1,82 +1,335 @@
 import AppKit
 import SwiftUI
 
+private enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, sync, processing, speakers, agents
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return VL.text("Основные")
+        case .sync: return VL.text("Синхронизация")
+        case .processing: return VL.text("Обработка")
+        case .speakers: return VL.text("Собеседники")
+        case .agents: return VL.text("ИИ-агенты")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .sync: return "arrow.triangle.2.circlepath"
+        case .processing: return "waveform"
+        case .speakers: return "person.2"
+        case .agents: return "sparkles"
+        }
+    }
+}
+
+private enum PostSyncMode: String, CaseIterable, Identifiable {
+    case downloadOnly, transcribeOnly, transcribeAndSummary
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .downloadOnly: return VL.text("Только скачать на Mac")
+        case .transcribeOnly: return VL.text("Расшифровка и спикеры")
+        case .transcribeAndSummary: return VL.text("Расшифровка и саммари")
+        }
+    }
+    var detail: String {
+        switch self {
+        case .downloadOnly: return VL.text("Записи просто сохраняются в библиотеку без автоматической обработки.")
+        case .transcribeOnly: return VL.text("Автоматическая расшифровка речи и разделение по спикерам без генерации саммари.")
+        case .transcribeAndSummary: return VL.text("Полная обработка: расшифровка, спикеры и саммари в выбранном формате.")
+        }
+    }
+}
+
+struct SettingsTabBar<Tab: Hashable & Identifiable>: View {
+    let tabs: [Tab]
+    @Binding var selection: Tab
+    let title: (Tab) -> String
+    let icon: (Tab) -> String
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(tabs) { tab in
+                let active = selection == tab
+                Button { selection = tab } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: icon(tab)).font(.system(size: 12))
+                        Text(title(tab)).font(.system(size: 12, weight: active ? .semibold : .medium)).lineLimit(1)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(active ? Ink.selection : .clear)
+                    .foregroundColor(active ? Ink.text : Ink.secondary)
+                    .cornerRadius(7)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Ink.surface)
+        .cornerRadius(9)
+    }
+}
+
 struct NativeGeneralSettings: View {
     @ObservedObject var model: NativeMacModel
-    @AppStorage("vecta.appearance") private var appearance="dark"
-    @State private var continuousWarning=false
-    private var syncSelection:Binding<NativeSyncInterval> {
-        Binding<NativeSyncInterval>(get:{model.autoSyncInterval},set:{value in
-            if value == .continuous && model.autoSyncInterval != .continuous {continuousWarning=true}
-            else {model.setAutoSyncInterval(value)}
+    @AppStorage("vecta.appearance") private var appearance = "dark"
+    @AppStorage("vecta.skipDeleteToTrashConfirmation") private var skipDeleteConfirmation = false
+    @State private var tab: SettingsTab = .general
+    @State private var continuousWarning = false
+    @State private var showAgentPrompt = false
+    @State private var showDeveloperAPI = false
+    private var syncSelection: Binding<NativeSyncInterval> {
+        Binding<NativeSyncInterval>(get: { model.autoSyncInterval }, set: { value in
+            if value == .continuous && model.autoSyncInterval != .continuous { continuousWarning = true }
+            else { model.setAutoSyncInterval(value) }
         })
     }
+    private var postSyncMode: PostSyncMode {
+        if model.automaticSummary { return .transcribeAndSummary }
+        if model.automaticTranscription { return .transcribeOnly }
+        return .downloadOnly
+    }
+    private func selectPostSyncMode(_ mode: PostSyncMode) {
+        switch mode {
+        case .downloadOnly:
+            model.setAutomaticSummary(false)
+            model.setAutomaticTranscription(false)
+        case .transcribeOnly:
+            model.setAutomaticSummary(false)
+            model.setAutomaticTranscription(true)
+        case .transcribeAndSummary:
+            model.setAutomaticTranscription(true)
+            model.setAutomaticSummary(true)
+        }
+    }
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                ScreenTitle(title: VL.text("Настройки"), subtitle: VL.text("Библиотека, устройство и локальный ИИ."))
-                NativeApplicationBehaviorSettings(settings: model.applicationSettings)
-                NativeLanguagePicker(model:model).padding(20).background(Ink.surface).cornerRadius(9)
-                HStack {Text(VL.text("Оформление"));Spacer();Picker(VL.text("Тема"),selection:$appearance) {ForEach(VectaAppearance.allCases) {Text($0.title).tag($0.rawValue)}}.frame(width:200)}.padding(20).background(Ink.surface).cornerRadius(9)
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(VL.text("Библиотека")).font(.system(size: 18, weight: .semibold))
-                    HStack { Text(VL.text("Папка обработки")).foregroundColor(Ink.secondary); Spacer(); Text(VectaLegacyPaths.presentationFolder(model.library?.exporter.folderName)) }
-                    HStack {
-                        if let host = model.localAI { Button(VL.text("Показать в Finder")) { NSWorkspace.shared.open(host.root) }.buttonStyle(QuietButton()) }
-                        Button(VL.text("Открыть существующую библиотеку…"), action: model.selectExistingLibrary).buttonStyle(QuietButton()).disabled(model.busy || model.analysisBusy)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 16) {
+                ScreenTitle(title: VL.text("Настройки"), subtitle: VL.text("Всё разложено по разделам."))
+                SettingsTabBar(tabs: SettingsTab.allCases, selection: $tab, title: \.title, icon: \.icon)
+            }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 16)
+            Divider().overlay(Ink.border)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    switch tab {
+                    case .general: generalTab
+                    case .sync: syncTab
+                    case .processing: processingTab
+                    case .speakers: NativeVoiceSettings(model: model)
+                    case .agents: agentsTab
                     }
-                }.padding(20).background(Ink.surface).cornerRadius(9)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(VL.text("Автоматическая синхронизация")).font(.system(size: 18, weight: .semibold))
-                    HStack {
-                        Text(VL.text("Интервал")).foregroundColor(Ink.secondary)
-                        Spacer()
-                        Picker(VL.text("Интервал автосинхронизации"), selection: syncSelection) {
-                            ForEach(NativeSyncInterval.allCases) { interval in Text(interval.title).tag(interval) }
-                        }.labelsHidden().frame(width: 200)
-                    }
-                    Text(model.autoSyncInterval == .continuous ? VL.text("Пока Vecta открыт и Mac не спит, соединение с Plaud поддерживается. Новые записи проверяются каждые 30 секунд; при потере связи Vecta попробует подключиться снова."):VL.text("Работает, пока Vecta открыт. После синхронизации Bluetooth освобождается."))
-                        .font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(4)
-                    if model.autoSyncInterval == .off {
-                        Text(VL.text("Автоподключение отключено. Синхронизацию можно запустить вручную.")).font(.system(size: 12)).foregroundColor(Ink.secondary)
-                    } else if model.savedDevice == nil {
-                        Text(VL.text("Сначала выберите свой Plaud на экране устройства.")).font(.system(size: 12)).foregroundColor(Ink.secondary)
-                    } else if model.autoSyncInterval == .continuous {
-                        Label(VL.text("Постоянное подключение может быстрее разряжать Plaud."),systemImage:"battery.25").font(.system(size:12)).foregroundColor(Ink.secondary)
-                    } else if let next = model.nextAutoSync {
-                        Text(VL.text("Следующая попытка: ") + next.vectaFormatted(date: .abbreviated, time: .shortened)).font(.system(size: 12)).foregroundColor(Ink.secondary)
-                    }
-                }.padding(20).background(Ink.surface).cornerRadius(9)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(VL.text("Обработка записей")).font(.system(size: 18, weight: .semibold))
-                    Toggle(VL.text("Автоматическое саммари после синхронизации"), isOn: Binding(get: { model.automaticSummary }, set: model.setAutomaticSummary))
-                        .toggleStyle(.checkbox)
-                    Toggle(VL.text("Быстрая расшифровка"), isOn: Binding(get: { model.localAI?.fastTranscriptionEnabled ?? true }, set: { value in model.localAI?.setFastTranscriptionEnabled(value) }))
-                        .toggleStyle(.checkbox)
-                        .disabled(model.localAI == nil)
-                    Text(VL.text("Быстрее начинает расшифровку, сохраняя движок в памяти, пока Vecta открыт. Это может занимать около 700 МБ дополнительной оперативной памяти. При выключении используется обычный запуск модели для каждой записи. Первая подготовка всё равно занимает время.")).font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(4)
-                    Text(VL.text("Расшифровка и саммари создаются на этом Mac. Модели устанавливаются отдельно.")).font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(4)
-                    Text(VL.text("После синхронизации новые скачанные записи обрабатываются в выбранных ниже форматах. Изменения применяются к новым заданиям; готовые результаты сохраняются."))
-                        .font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(4)
-                    NativeAutomaticFormats(model:model)
-                    HStack { Button(VL.text("Настроить модели")) { model.destination = .ai }.buttonStyle(QuietButton()); Button(VL.text("Форматы саммари")) { model.destination = .formats }.buttonStyle(QuietButton()) }
-                }.padding(20).background(Ink.surface).cornerRadius(9)
-                NativeVoiceSettings(model:model)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Vecta").font(.system(size: 18, weight: .semibold))
-                    Text(VL.text("Нативное приложение macOS · версия ") + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")).foregroundColor(Ink.secondary)
-                    Text(VL.text("Bluetooth подключается только для работы с диктофоном. Записи на устройстве не удаляются автоматически.")).font(.system(size: 12)).foregroundColor(Ink.muted).lineSpacing(4)
-                    if let resources = Bundle.main.resourceURL, FileManager.default.fileExists(atPath: resources.appendingPathComponent("LocalAI/Licenses").path) {
-                        Button(VL.text("Лицензии компонентов ИИ")) { NSWorkspace.shared.open(resources.appendingPathComponent("LocalAI/Licenses")) }.buttonStyle(QuietButton())
-                    }
-                }.padding(20).background(Ink.surface).cornerRadius(9)
-            }.frame(maxWidth: 760, alignment: .leading).padding(32).frame(maxWidth: .infinity, alignment: .topLeading)
-        }.onAppear { model.loadWorkspace() }
+                }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 32).padding(.vertical, 24).frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+        .onAppear { model.loadWorkspace() }
         .onChange(of: model.processingRoot ?? model.localAI?.root) { _ in model.loadWorkspace() }
-        .alert(VL.text("Постоянное подключение к Plaud"),isPresented:$continuousWarning) {
-            Button(VL.text("Включить постоянно")) {model.setAutoSyncInterval(.continuous)}
-            Button(VL.text("Отмена"),role:.cancel) {}
-        } message: {Text(VL.text("Vecta будет поддерживать Bluetooth-соединение с Plaud. Это может привести к более быстрому разряду устройства."))}
+        .alert(VL.text("Постоянное подключение к Plaud"), isPresented: $continuousWarning) {
+            Button(VL.text("Включить постоянно")) { model.setAutoSyncInterval(.continuous) }
+            Button(VL.text("Отмена"), role: .cancel) {}
+        } message: { Text(VL.text("Vecta будет поддерживать Bluetooth-соединение с Plaud. Это может привести к более быстрому разряду устройства.")) }
+    }
+
+    private var generalTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(VL.text("Внешний вид и язык")).font(.system(size: 16, weight: .semibold))
+                NativeLanguagePicker(model: model)
+                Divider().overlay(Ink.border)
+                HStack {
+                    Text(VL.text("Оформление")).foregroundColor(Ink.secondary)
+                    Spacer()
+                    Picker(VL.text("Тема"), selection: $appearance) {
+                        ForEach(VectaAppearance.allCases) { Text($0.title).tag($0.rawValue) }
+                    }.labelsHidden().frame(width: 200)
+                }
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+
+            NativeApplicationBehaviorSettings(settings: model.applicationSettings)
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(VL.text("Библиотека")).font(.system(size: 16, weight: .semibold))
+                HStack {
+                    Text(VL.text("Папка обработки")).foregroundColor(Ink.secondary)
+                    Spacer()
+                    Text(VectaLegacyPaths.presentationFolder(model.library?.exporter.folderName))
+                }
+                HStack(spacing: 10) {
+                    if let host = model.localAI { Button(VL.text("Показать в Finder")) { NSWorkspace.shared.open(host.root) }.buttonStyle(QuietButton()) }
+                    Button(VL.text("Открыть существующую библиотеку…"), action: model.selectExistingLibrary).buttonStyle(QuietButton()).disabled(model.busy || model.analysisBusy)
+                }
+                Divider().overlay(Ink.border)
+                Toggle(VL.text("Спрашивать подтверждение перед удалением в корзину"), isOn: Binding(get: { !skipDeleteConfirmation }, set: { skipDeleteConfirmation = !$0 }))
+                    .toggleStyle(.checkbox)
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Vecta " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0") + " (build " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "100") + ")")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(VL.text("Записи на диктофоне не удаляются автоматически. Всё хранится на этом Mac.")).font(.system(size: 11)).foregroundColor(Ink.muted)
+                }
+                Spacer()
+                if let resources = Bundle.main.resourceURL, FileManager.default.fileExists(atPath: resources.appendingPathComponent("LocalAI/Licenses").path) {
+                    Button(VL.text("Лицензии компонентов ИИ")) { NSWorkspace.shared.open(resources.appendingPathComponent("LocalAI/Licenses")) }.buttonStyle(QuietButton())
+                }
+            }.padding(18).background(Ink.surface).cornerRadius(9)
+        }
+    }
+
+    private var syncTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(VL.text("Автоматическая синхронизация")).font(.system(size: 16, weight: .semibold))
+                HStack {
+                    Text(VL.text("Интервал")).foregroundColor(Ink.secondary)
+                    Spacer()
+                    Picker(VL.text("Интервал автосинхронизации"), selection: syncSelection) {
+                        ForEach(NativeSyncInterval.allCases) { interval in Text(interval.title).tag(interval) }
+                    }.labelsHidden().frame(width: 200)
+                }
+                if model.autoSyncInterval == .off {
+                    Text(VL.text("Автоподключение отключено. Синхронизацию можно запустить вручную.")).font(.system(size: 12)).foregroundColor(Ink.secondary)
+                } else if model.savedDevice == nil {
+                    Text(VL.text("Сначала выберите свой Plaud на экране устройства.")).font(.system(size: 12)).foregroundColor(Ink.secondary)
+                } else if model.autoSyncInterval == .continuous {
+                    Label(VL.text("Соединение поддерживается постоянно (проверка каждые 30 с). Может быстрее разряжать Plaud."), systemImage: "battery.25").font(.system(size: 12)).foregroundColor(Ink.secondary)
+                } else if let next = model.nextAutoSync {
+                    Text(VL.text("Следующая попытка: ") + next.vectaFormatted(date: .abbreviated, time: .shortened)).font(.system(size: 12)).foregroundColor(Ink.secondary)
+                }
+                Divider().overlay(Ink.border)
+                Toggle(VL.text("Автоматический Fast transfer для больших файлов"), isOn: Binding(get: { model.automaticFastTransfer }, set: model.setAutomaticFastTransfer))
+                    .toggleStyle(.checkbox)
+                Text(VL.text("Записи больше 1,5 МБ автоматически передаются по Wi‑Fi точкой доступа PLAUD, после чего Mac возвращается в вашу сеть.")).font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(3)
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(VL.text("После синхронизации")).font(.system(size: 16, weight: .semibold))
+                VStack(spacing: 8) {
+                    ForEach(PostSyncMode.allCases) { mode in
+                        let selected = postSyncMode == mode
+                        Button { selectPostSyncMode(mode) } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                    .foregroundColor(selected ? Ink.text : Ink.muted)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(mode.title).font(.system(size: 13, weight: .medium)).foregroundColor(Ink.text)
+                                    Text(mode.detail).font(.system(size: 11)).foregroundColor(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(12)
+                            .background(selected ? Ink.elevated : Ink.canvas.opacity(0.45))
+                            .cornerRadius(8)
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+                if postSyncMode == .transcribeAndSummary {
+                    Divider().overlay(Ink.border)
+                    NativeAutomaticFormats(model: model)
+                }
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+        }
+    }
+
+    private var processingTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(VL.text("Движок и память")).font(.system(size: 16, weight: .semibold))
+                    Spacer()
+                    Button(VL.text("Настроить модели")) { model.destination = .ai }.buttonStyle(QuietButton())
+                }
+                if let host = model.localAI {
+                    HStack {
+                        Text(VL.text("Распознавание речи")).foregroundColor(Ink.secondary)
+                        Spacer()
+                        Picker(VL.text("Модель распознавания речи"), selection: Binding(
+                            get: { host.speechEngine == .whisper ? .parakeet : host.speechEngine },
+                            set: host.selectSpeechEngine
+                        )) {
+                            ForEach(AISpeechEngineID.selectableCases) { engine in Text(engine.title).tag(engine) }
+                        }.labelsHidden().frame(width: 300)
+                    }
+                    Divider().overlay(Ink.border)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill").foregroundColor(Ink.success).padding(.top, 2)
+                        Text(host.speechEngine == .gigaam
+                             ? VL.text("GigaAM v3 загружается за ~1 с, работает в пределах ~1,2 ГБ RAM и сразу освобождает память после завершения (0 МБ в простое).")
+                             : VL.text("Parakeet TDT v3 загружается за ~1 с, работает в пределах ~2 ГБ RAM и сразу освобождает память после завершения (0 МБ в простое)."))
+                            .font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(3)
+                    }
+                }
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(VL.text("Фоновая индексация и поиск")).font(.system(size: 16, weight: .semibold))
+                Toggle(VL.text("Индексация и AI-поиск по библиотеке"), isOn: Binding(get: { model.libraryIndexingEnabled }, set: model.setLibraryIndexingEnabled))
+                    .toggleStyle(.checkbox)
+                Text(VL.text("Строит локальный смысловой индекс расшифровок для AI-поиска во «Всех записях». Можно выключить, чтобы убрать фоновую нагрузку — локальный API агентов работает и без него.")).font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(3)
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(VL.text("Форматы саммари")).font(.system(size: 14, weight: .medium))
+                    Text(VL.text("Шаблоны, промпты и структура отчётов.")).font(.system(size: 12)).foregroundColor(Ink.secondary)
+                }
+                Spacer()
+                Button(VL.text("Форматы саммари")) { model.destination = .formats }.buttonStyle(QuietButton())
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+        }
+    }
+
+    private var agentsTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(VL.text("Подключение ИИ-агентов")).font(.system(size: 16, weight: .semibold))
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Circle().fill(model.localAPIEnabled ? Ink.success : Ink.muted).frame(width: 7, height: 7)
+                        Text(model.localAPIEnabled ? (model.localAPIStatus.isEmpty ? "http://127.0.0.1:\(model.localAPIPort)" : model.localAPIStatus) : VL.text("Выключен"))
+                            .font(.system(size: 11, design: .monospaced)).foregroundColor(Ink.secondary)
+                    }
+                }
+                Toggle(VL.text("Включить локальный API (127.0.0.1)"), isOn: Binding(get: { model.localAPIEnabled }, set: model.setLocalAPIEnabled))
+                    .toggleStyle(.checkbox)
+                Text(VL.text("Скопируйте промпт и отправьте его вашему агенту (Codex, Antigravity, Claude Code, OpenCode) — он сам подключит API Vecta, установит скилл и проверит доступ к расшифровкам со спикерами.")).font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(3)
+                if model.localAPIEnabled {
+                    HStack(spacing: 10) {
+                        Button(action: model.copyLocalAPIAgentPrompt) {
+                            Label(VL.text("Скопировать промпт для подключения агента"), systemImage: "sparkles")
+                        }.buttonStyle(QuietButton(primary: true))
+                        if model.bundledAgentSkillURL != nil {
+                            Button(VL.text("Файлы скилла"), action: model.revealBundledAgentSkill).buttonStyle(QuietButton())
+                        }
+                    }
+                    DisclosureGroup(VL.text("Посмотреть текст промпта"), isExpanded: $showAgentPrompt) {
+                        Text(model.localAPIAgentPrompt)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(Ink.secondary)
+                            .textSelection(.enabled)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Ink.canvas)
+                            .cornerRadius(7)
+                    }.font(.system(size: 12))
+                    Divider().overlay(Ink.border)
+                    DisclosureGroup(VL.text("Токен, curl и путь конфигурации"), isExpanded: $showDeveloperAPI) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Button(VL.text("Скопировать curl"), action: model.copyLocalAPICurlExample).buttonStyle(QuietButton())
+                                Button(VL.text("Скопировать токен"), action: model.copyLocalAPIToken).buttonStyle(QuietButton())
+                                Button(VL.text("Обновить токен"), action: model.regenerateLocalAPIToken).buttonStyle(QuietButton())
+                            }
+                            Text(VL.text("Конфигурация для агентов сохраняется в ~/Library/Application Support/Vecta/api.json (права 600). Доступ только с этого Mac (127.0.0.1), сам токен в промпт не вставляется.")).font(.system(size: 11)).foregroundColor(Ink.muted).lineSpacing(3)
+                        }.padding(.top, 8)
+                    }.font(.system(size: 12))
+                }
+            }.padding(20).background(Ink.surface).cornerRadius(9)
+        }
     }
 }
 
@@ -162,13 +415,11 @@ struct NativeSummaryModelPicker: View {
 struct NativeAISettings: View {
     @ObservedObject var host: LocalAIHost
     @State private var removing: String?
-    @State private var speechDetailsExpanded=true
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 ScreenTitle(title: VL.text("Локальный ИИ"), subtitle: VL.text("Записи и результаты остаются на вашем Mac."))
                 engineCard
-                speechCard
                 HStack { Text(VL.text("Модель для всех задач")).foregroundColor(Ink.secondary); Spacer(); NativeSummaryModelPicker(host: host).frame(width: 210) }
                 Text(VL.text("Выбранная модель используется для саммари, инфографики и AI-ассистента. Выбор модели не запускает скачивание. Распознавание записей — до 6 часов; требуется Apple Silicon и macOS 15+."))
                     .font(.system(size: 12)).foregroundColor(Ink.muted).lineSpacing(4)
@@ -187,74 +438,42 @@ struct NativeAISettings: View {
     }
     /// Recognition engine choice. Diarization, summaries and exports are shared.
     private var engineCard:some View {
-        let missing=host.speechEngine.modelIDs().filter {host.statuses[$0]?.state != .installed}
-        let busy=missing.contains(where:host.isModelBusy)
-        return VStack(alignment:.leading,spacing:12) {
+        let activeEngine: AISpeechEngineID = host.speechEngine == .whisper ? .parakeet : host.speechEngine
+        let missing = activeEngine.modelIDs().filter { host.statuses[$0]?.state != .installed }
+        let busy = missing.contains(where: host.isModelBusy)
+        let activeModelID = activeEngine == .gigaam ? "gigaam" : "parakeet"
+        let installLabel = activeEngine == .gigaam
+            ? VL.text("Установить GigaAM v3 и SpeakerKit")
+            : VL.text("Установить Parakeet TDT v3 и SpeakerKit")
+        return VStack(alignment:.leading,spacing:14) {
             HStack(alignment:.center,spacing:12) {
-                Image(systemName:"text.bubble").font(.system(size:22)).frame(width:38,height:38).background(Ink.elevated).cornerRadius(8)
+                Image(systemName:"waveform").font(.system(size:22)).frame(width:38,height:38).background(Ink.elevated).cornerRadius(8)
                 VStack(alignment:.leading,spacing:5) {
-                    Text(VL.text("Распознавание речи")).font(.system(size:18,weight:.semibold))
+                    Text(VL.text("Распознавание речи и спикеры")).font(.system(size:18,weight:.semibold))
                     Text(VL.text("Выберите модель для новых записей")).font(.system(size:12)).foregroundColor(Ink.secondary)
                 }
                 Spacer()
-                Picker(VL.text("Модель распознавания речи"),selection:Binding(get:{host.speechEngine},set:host.selectSpeechEngine)) {
-                    ForEach(AISpeechEngineID.allCases) {engine in Text(engine.title).tag(engine)}
-                }.labelsHidden().frame(width:300)
+                Picker(VL.text("Модель распознавания речи"),selection:Binding(get:{activeEngine},set:host.selectSpeechEngine)) {
+                    ForEach(AISpeechEngineID.selectableCases) {engine in Text(engine.title).tag(engine)}
+                }.labelsHidden().frame(width:310)
             }
-            Text(host.speechEngine.description).font(.system(size:12)).foregroundColor(Ink.secondary).lineSpacing(3)
+            Text(activeEngine.description).font(.system(size:12)).foregroundColor(Ink.secondary).lineSpacing(3)
             Text(VL.text("Разделение реплик по голосам (SpeakerKit), саммари, инфографика, ассистент и экспорт работают одинаково с обеими моделями. Выбор применяется к новым обработкам, уже готовые расшифровки не меняются.")).font(.system(size:12)).foregroundColor(Ink.muted).lineSpacing(3)
-            if host.speechEngine == .gigaam {
-                if let gigaam=host.registry.models.first(where:{$0.id=="gigaam"}) { modelRow(gigaam) }
-                if !missing.isEmpty && !busy {
-                    Button(VL.text("Установить GigaAM v3 и SpeakerKit")) {host.installRecognition()}.buttonStyle(QuietButton(primary:true)).disabled(!host.supported || host.removingSpeech)
-                    Text(VL.text("SpeakerKit нужен для разделения по голосам. WhisperKit для GigaAM скачивать не нужно.")).font(.system(size:12)).foregroundColor(Ink.secondary)
-                }
+            VStack(spacing: 8) {
+                if let asrModel = host.registry.models.first(where: { $0.id == activeModelID }) { modelRow(asrModel) }
+                if let speakerModel = host.registry.models.first(where: { $0.id == "speaker" }) { modelRow(speakerModel) }
             }
-        }.padding(20).background(Ink.surface).cornerRadius(9)
-    }
-    private var speechCard:some View {
-        let models=host.registry.models.filter{LocalModelManager.speechIDs.contains($0.id)}
-        let ready=LocalModelManager.speechIDs.allSatisfy{host.statuses[$0]?.state == .installed}
-        let checking=models.contains{host.statuses[$0.id]?.state == .verifying}
-        let total=models.reduce(Int64(0)){$0+$1.size}
-        let received=models.reduce(Int64(0)) {sum,model in sum+(host.statuses[model.id]?.state == .installed ? model.size:host.statuses[model.id]?.received ?? 0)}
-        return VStack(alignment:.leading,spacing:14) {
-            HStack(alignment:.top,spacing:12) {
-                Image(systemName:"waveform").font(.system(size:22)).frame(width:38,height:38).background(Ink.elevated).cornerRadius(8)
-                VStack(alignment:.leading,spacing:5) {
-                    Text(VL.text("Голосовая расшифровка")).font(.system(size:18,weight:.semibold))
-                    Text(ready ? VL.text("Готово · все 3 компонента установлены"):VL.text("3 компонента · ")+VL.bytes(total)).font(.system(size:12)).foregroundColor(Ink.secondary)
-                }
-                Spacer()
+            if !missing.isEmpty && !busy {
+                Button(installLabel) { host.installRecognition() }.buttonStyle(QuietButton(primary:true)).disabled(!host.supported || host.removingSpeech)
+                Text(VL.text("Модель речи и SpeakerKit скачиваются параллельно одной кнопкой. В простое обе модели занимают 0 МБ RAM.")).font(.system(size:12)).foregroundColor(Ink.secondary)
             }
-            Text(VL.text("WhisperKit распознаёт слова, SpeakerKit разделяет реплики по голосам, а токенизатор помогает модели обрабатывать текст. Все три компонента скачиваются параллельно одной кнопкой. Записи обрабатываются на вашем Mac и не отправляются в облако.")).font(.system(size:12)).foregroundColor(Ink.secondary).lineSpacing(3)
-            DisclosureGroup(VL.text("Состав загрузки"),isExpanded:$speechDetailsExpanded) {
-                ForEach(models) {model in
-                    HStack {Text(VL.string(model.title));Spacer();Text(VL.bytes(model.size));if host.statuses[model.id]?.state == .installed {Image(systemName:"checkmark.circle.fill").foregroundColor(Ink.success)}}.font(.system(size:11)).foregroundColor(Ink.secondary).padding(.vertical,4)
-                }
-            }.font(.system(size:12))
-            if host.removingSpeech {HStack {ProgressView().controlSize(.small);Text(VL.text("Удаляем компоненты…")).font(.system(size:12))}}
-            else if host.installingSpeech {
-                ProgressView(value:Double(received),total:Double(max(1,total)))
-                HStack {Text(VL.text("Устанавливаем · \(Int(Double(received)/Double(max(1,total))*100))%")).font(.system(size:11));Spacer();Button(VL.text("Пауза")) {host.cancelSpeechDownload()}.buttonStyle(QuietButton())}
-            } else if ready {
-                HStack {Label(VL.text("Установлено"),systemImage:"checkmark.circle.fill").font(.system(size:12)).foregroundColor(Ink.success);Spacer();Button {removing="speech"} label:{Image(systemName:"ellipsis")}.buttonStyle(.plain).help(VL.text("Удалить компоненты расшифровки")).disabled(host.activeRequest != nil || host.installingSpeech)}
-            } else if checking {HStack {ProgressView().controlSize(.small);Text(VL.text("Проверяем компоненты…")).font(.system(size:12))}}
-            else {Button(VL.text("Установить голосовую расшифровку")) {host.installSpeech()}.buttonStyle(QuietButton(primary:true)).disabled(!host.supported || host.activeRequest != nil)}
-            if !host.removingSpeech {
-                Button(VL.text("Удалить компоненты и незавершённые загрузки…")) { removing="speech" }.buttonStyle(QuietButton()).disabled(host.activeRequest != nil)
-                if host.installingSpeech {
-                    Text(VL.bytes(Int64(LocalModelManager.speechIDs.reduce(0.0) { $0 + (host.downloadSpeeds[$1] ?? 0) }))+"/s").font(.system(size:11)).foregroundColor(Ink.secondary)
-                }
-            }
-            ForEach(models) {model in if let error=host.statuses[model.id]?.error {Text(VL.string(model.title)+": "+error).font(.system(size:12)).foregroundColor(Ink.secondary)}}
         }.padding(20).background(Ink.surface).cornerRadius(9)
     }
     private func modelRow(_ model: LocalModelDefinition) -> some View {
         let status = host.statuses[model.id]
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 14) {
-                Image(systemName: ["whisper", "speaker", "tokenizer", "gigaam"].contains(model.id) ? "waveform" : "sparkles").font(.system(size: 19)).frame(width: 38, height: 38).background(Ink.elevated).cornerRadius(8)
+                Image(systemName: ["whisper", "speaker", "tokenizer", "gigaam", "parakeet"].contains(model.id) ? "waveform" : "sparkles").font(.system(size: 19)).frame(width: 38, height: 38).background(Ink.elevated).cornerRadius(8)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(AISummaryModelID(rawValue:model.id)?.title ?? VL.string(model.title)).font(.system(size: 15, weight: .medium))
                     if let llm=AISummaryModelID(rawValue:model.id) {

@@ -62,7 +62,9 @@ import NotePinTransport
     @Published var showingDeviceSetup = false
     @Published var offlineAuthorizationReady = false
     private var setupCredentials: VectaPartnerCredentials?
-    @Published var battery: Int?
+    @Published var battery: Int? = UserDefaults.standard.object(forKey: "Vecta.lastBattery") as? Int
+    /// When the recorder last reported `battery`. Kept across launches with the level.
+    @Published var batteryReadAt: Date? = UserDefaults.standard.object(forKey: "Vecta.lastBatteryAt") as? Date
     @Published var pickerStatus = ""
     @Published var scanning = false
     @Published var destination: NativeDestination = .library
@@ -226,6 +228,9 @@ import NotePinTransport
     private var wifiTransfer: NativeWiFiTransfer?
     private var wifiStartTask: Task<Void, Never>?
     private var wifiCleanupTask: Task<Void, Never>?
+    private var automaticFastTransferTimer: Timer?
+    private var automaticFastTransferAttempts: [NativeRecordingIdentity: [TimeInterval]] = [:]
+    @Published var automaticFastTransfer: Bool = VectaRuntimePreferences.synchronization.object(forKey: "Vecta.fastTransfer.automatic") as? Bool ?? true
     @Published var fastTransferPhase: String?
     @Published var showingFastTransferWarning = false
     private var fastTransferAvailability: NativeFastTransferAvailability {
@@ -291,7 +296,7 @@ import NotePinTransport
                     // must never permit a later automatic connection or reset retry.
                     try PlaudSelectionStore(url: self.services.appendingPathComponent("selected-device.json")).forget()
                     self.savedDevice = nil; self.pendingDevice = nil; self.serial = nil; self.offlineAuthorizationReady = false
-                    self.setupCredentials = nil; self.deviceSession = nil; self.battery = nil
+                    self.setupCredentials = nil; self.deviceSession = nil; self.recordBattery(nil)
                     try VectaOfflineIdentityStore.retireAfterReset(serial: confirmedSerial)
                     self.resetCommandRequested = true
                     try session.requestFactoryReset(confirmedSerial: confirmedSerial)
@@ -325,7 +330,14 @@ import NotePinTransport
     private var pendingDevice: SavedPlaudDevice?
     private var requestedDownload: NativeRecordingIdentity?
     var syncing = false
+    @Published var automaticTranscription = true
     @Published var automaticSummary = true
+    @Published var libraryIndexingEnabled: Bool = UserDefaults.standard.object(forKey: "Vecta.libraryIndexing.enabled") as? Bool ?? true
+    @Published var localAPIEnabled = NativeLocalAPIServer.isEnabled()
+    @Published var localAPIPort: UInt16 = NativeLocalAPIServer.configuredPort()
+    @Published var localAPIStatus = ""
+    @Published var localAPIToken = ""
+    private var localAPIServer: NativeLocalAPIServer?
     @Published var voiceFeedback: String?
     private var voiceFeedbackTask: Task<Void, Never>?
     @Published var batchMessage: String?
@@ -337,23 +349,53 @@ import NotePinTransport
     var analysisQueue: NativeAnalysisQueue?
     @Published var legacyQueueAvailable = false
     var batchChecking = false
+    @Published var batchScanning = false
     var batchTask: Task<Void, Never>?
     private var summarizeAllAfterSync = false
     private var downloadedForAnalysis: [NativeRecordingIdentity] = []
 
+    func setAutomaticTranscription(_ enabled: Bool) {
+        automaticTranscription = enabled
+        UserDefaults.standard.set(enabled, forKey: "Vecta.autoTranscribeAfterSync")
+        if !enabled && automaticSummary { setAutomaticSummary(false) }
+    }
+
     func setAutomaticSummary(_ enabled: Bool) {
         automaticSummary = enabled
         UserDefaults.standard.set(enabled, forKey: "Vecta.autoSummaryAfterSync")
+        if enabled && !automaticTranscription {
+            automaticTranscription = true
+            UserDefaults.standard.set(true, forKey: "Vecta.autoTranscribeAfterSync")
+        }
+    }
+
+    func automaticPostSyncSettings(includeSummary: Bool) -> AIAutomaticSettings {
+        var settings = localAI?.automaticSettings ?? AIAutomaticSettings()
+        if !includeSummary {
+            settings.visual = false
+            settings.conference = AIConferenceProcessingOptions(
+                diarization: true,
+                recognizeKnownVoices: voiceLibrary.recognitionEnabled,
+                summary: false
+            )
+        }
+        return settings
     }
 
     private func finishSyncAnalysis() {
-        let targets = NativePostSyncPolicy.targets(manual: summarizeAllAfterSync, automaticSummary: automaticSummary,
-            local: library?.items.filter { $0.audioURL != nil }.map(\.identity) ?? [], downloaded: downloadedForAnalysis)
+        let targets = NativePostSyncPolicy.targets(
+            manual: summarizeAllAfterSync,
+            automaticSummary: automaticSummary,
+            automaticTranscription: automaticTranscription,
+            local: library?.items.filter { $0.audioURL != nil }.map(\.identity) ?? [],
+            downloaded: downloadedForAnalysis
+        )
+        let includeSummary = automaticSummary || (summarizeAllAfterSync && !automaticTranscription)
         summarizeAllAfterSync = false; downloadedForAnalysis = []
         do {
             if analysisQueue?.jobs.isEmpty == true { batchFailures = 0 }
             if let queue = analysisQueue, !targets.isEmpty {
-                let settings = localAI?.automaticSettings ?? AIAutomaticSettings()
+                let settings = automaticPostSyncSettings(includeSummary: includeSummary)
                 let recipe = try automaticRecipeSnapshot(settings: settings)
                 try queue.append(targets, settings: settings, recipeSnapshot: recipe)
             }
@@ -363,6 +405,8 @@ import NotePinTransport
     }
 
     private var syncQueue: [NativeRecordingIdentity] = []
+    /// Recordings already received over Wi-Fi whose MP3 is still being made in the background.
+    @Published private(set) var pipelinedConversions = 0
     var connecting = false
     private var connectionAttempt = UUID()
     private var standaloneUserID: String?
@@ -453,6 +497,7 @@ import NotePinTransport
             try VectaMigration.prepareServices(services)
             try VectaMigration.migratePreferences(defaults: .standard)
             automaticSummary = NativeBranding.automaticSummary()
+            automaticTranscription = NativeBranding.automaticTranscription()
             let legacySession = try NativeLegacySessionReader.read()
             let loaded: NativeLibraryController
             if VectaLegacyAuthorization.hasLegacyConfiguration() || legacySession != nil {
@@ -557,7 +602,150 @@ import NotePinTransport
                 }
             } else { showingDeviceSetup = true }
             runScheduledSync()
+            startLocalAPIIfNeeded()
         } catch { status = error.localizedDescription; await runtime?.stop(); runtime = nil }
+    }
+
+    private func startLocalAPIIfNeeded() {
+        guard !VectaRuntimePreferences.isVerification else { return }
+        let server = localAPIServer ?? NativeLocalAPIServer(model: self)
+        localAPIServer = server
+        localAPIToken = server.token
+        localAPIPort = server.activePort
+        server.onStateChanged = { [weak self] running, port, text in
+            guard let self else { return }
+            self.localAPIPort = port
+            self.localAPIStatus = text
+            self.localAPIToken = server.token
+            if !running && self.localAPIEnabled && text != VL.text("Выключен") {
+                self.status = text
+            }
+        }
+        server.startIfEnabled()
+    }
+
+    func setLocalAPIEnabled(_ enabled: Bool) {
+        localAPIEnabled = enabled
+        NativeLocalAPIServer.setEnabled(enabled)
+        if localAPIServer == nil { startLocalAPIIfNeeded(); return }
+        if enabled {
+            localAPIServer?.start(preferredPort: NativeLocalAPIServer.configuredPort())
+        } else {
+            localAPIServer?.stop()
+        }
+    }
+
+    func regenerateLocalAPIToken() {
+        let server = localAPIServer ?? NativeLocalAPIServer(model: self)
+        localAPIServer = server
+        localAPIToken = server.regenerateToken()
+        showVoiceFeedback(VL.text("Токен локального API обновлён"))
+    }
+
+    func copyLocalAPIToken() {
+        let token = localAPIServer?.token ?? localAPIToken
+        guard !token.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(token, forType: .string)
+        showVoiceFeedback(VL.text("Токен локального API скопирован"))
+    }
+
+    func setLibraryIndexingEnabled(_ enabled: Bool) {
+        libraryIndexingEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "Vecta.libraryIndexing.enabled")
+        if enabled {
+            refreshLibraryIndex()
+        } else {
+            libraryIndexTask?.cancel(); libraryIndexTask = nil
+            libraryIndexMessage = ""; libraryAssetsMissing = false
+            clearLibraryQuestion()
+        }
+    }
+
+    var bundledAgentSkillURL: URL? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("AgentSkill", isDirectory: true),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
+
+    var localAPIAgentPrompt: String {
+        NativeLocalAPIServer.agentSetupPrompt(port: localAPIPort, bundledSkillPath: bundledAgentSkillURL?.path)
+    }
+
+    func copyLocalAPIAgentPrompt() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(localAPIAgentPrompt, forType: .string)
+        showVoiceFeedback(VL.text("Промпт для подключения агента скопирован"))
+    }
+
+    func revealBundledAgentSkill() {
+        if let url = bundledAgentSkillURL {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func copyLocalAPICurlExample() {
+        let token = localAPIServer?.token ?? localAPIToken
+        let cmd = "curl -s -H \"Authorization: Bearer \(token)\" \"http://127.0.0.1:\(localAPIPort)/v1/recordings?limit=10\""
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        showVoiceFeedback(VL.text("Пример команды curl скопирован"))
+    }
+
+    func importDroppedAudio(_ urls: [URL]) {
+        guard let library, !importingAudio, purgingRecording == nil else { return }
+        let allowed = Set(["mp3", "m4a", "wav", "aiff", "aif", "caf", "ogg", "opus"])
+        let valid = urls.filter { $0.isFileURL && allowed.contains($0.pathExtension.lowercased()) }
+        guard !valid.isEmpty else {
+            status = VL.text("Неподдерживаемый формат файла. Поддерживаются MP3, M4A, WAV, AIFF, CAF, OGG и Opus.")
+            return
+        }
+        importingAudio = true
+        importTask = Task {
+            defer { self.importingAudio = false; self.importTask = nil }
+            var imported: [NativeRecordingIdentity] = []
+            var lastError: Error?
+            for url in valid {
+                if Task.isCancelled { break }
+                do {
+                    let identity = try await library.importAudio(url)
+                    imported.append(identity)
+                } catch is CancellationError {
+                    self.status = VL.text("Импорт отменён")
+                    return
+                } catch {
+                    lastError = error
+                }
+            }
+            guard !imported.isEmpty else {
+                self.status = lastError?.localizedDescription ?? VL.text("Не удалось импортировать перетащенный аудиофайл.")
+                return
+            }
+            self.verificationItem = nil
+            self.destination = .library
+            if let last = imported.last { self.select(last) }
+            self.enqueueImportedAudio(imported, includeSummary: self.automaticSummary)
+            self.status = imported.count == 1
+                ? VL.text("Аудиофайл импортирован и добавлен в очередь расшифровки")
+                : VL.text("Импортировано файлов: \(imported.count). Добавлены в очередь расшифровки.")
+        }
+    }
+
+    func enqueueImportedAudio(_ identities: [NativeRecordingIdentity], includeSummary: Bool) {
+        guard let queue = analysisQueue, !identities.isEmpty else { return }
+        do {
+            if queue.jobs.isEmpty { batchFailures = 0 }
+            let settings = automaticPostSyncSettings(includeSummary: includeSummary)
+            let recipe = try automaticRecipeSnapshot(settings: settings)
+            try queue.append(identities, settings: settings, recipeSnapshot: recipe)
+            batchCount = queue.jobs.count
+            if batchCount > 0 {
+                batchMessage = VL.text("В очереди обработки: \(batchCount)")
+                Task { await self.pumpAnalysisQueue() }
+            }
+        } catch {
+            batchMessage = VL.text("Не удалось сохранить очередь обработки: ") + error.localizedDescription
+        }
     }
 
     func chooseAudioImport() {
@@ -678,6 +866,10 @@ import NotePinTransport
         syncing = true; connect(candidate: candidate)
     }
 
+    private func recordBattery(_ level: Int?) {
+        battery = level; batteryReadAt = level == nil ? nil : Date()
+        UserDefaults.standard.set(level, forKey: "Vecta.lastBattery"); UserDefaults.standard.set(batteryReadAt, forKey: "Vecta.lastBatteryAt")
+    }
     private func connect(candidate: PlaudCandidate? = nil, session: VectaDeviceSession? = nil) {
         guard let serial,
               let saved = pendingDevice ?? savedDevice, saved.serialNumber == serial else {
@@ -748,7 +940,7 @@ import NotePinTransport
         }
         next.setMaintainsConnection(autoSyncInterval.keepsConnection)
         next.onStatus = { [weak self] value in guard self?.connectionAttempt == driverAttempt else { return }; if self?.status != value { self?.status = value } }
-        next.onBattery = { [weak self] level, _ in self?.battery = level }
+        next.onBattery = { [weak self] level, _ in self?.recordBattery(level) }
         next.onComplete = { [weak self, weak next] entries in
             guard let self, self.connectionAttempt == driverAttempt else { return }
             files = entries; connected = true; connecting = false
@@ -826,6 +1018,7 @@ import NotePinTransport
                     self.library?.failTransfer(id, message: error.localizedDescription); self.status = error.localizedDescription
                     self.syncing = false; self.syncQueue = []
                 }
+                self.automaticFastTransferTimer?.invalidate(); self.automaticFastTransferTimer = nil
                 self.transferID = nil; self.transferring = false; self.clearTransferProgress()
                 if self.syncing { self.downloadNext() }
                 else { self.releaseConnectionAfterSync(); self.finishSyncAnalysis() }
@@ -841,6 +1034,8 @@ import NotePinTransport
             guard library?.items.first(where: { $0.identity == next })?.audioURL == nil else { continue }
             download(identity: next); return
         }
+        // The last recordings may still be converting; the sync ends when the final one is published.
+        guard pipelinedConversions == 0 else { return }
         if let device = savedDevice,
            let completed = try? SavedPlaudDevice(serialNumber: device.serialNumber, model: device.model, protocolVersion: device.protocolVersion, lastSynchronized: Date(), peripheralID: device.peripheralID) {
             do { try PlaudSelectionStore(url: services.appendingPathComponent("selected-device.json")).save(completed); savedDevice = completed }
@@ -850,6 +1045,33 @@ import NotePinTransport
         if selected == nil { select(library?.items.first(where: { $0.identity.serialNumber == savedDevice?.serialNumber })?.identity) }
         status = autoSyncInterval.keepsConnection ? VL.text("Синхронизация завершена. Соединение с Plaud поддерживается."):VL.text("Синхронизация завершена. Все записи сохранены на Mac.")
         finishSyncAnalysis()
+    }
+    private func continueSyncWhileConverting(_ rawURL: URL, driver: NativeBluetoothSession) throws {
+        guard let id = transferID else { throw NativeRuntimeError.sessionUnavailable }
+        try driver.finishWiFiRecordingConcurrently(rawURL) { [weak self] result in
+            self?.publishPipelinedRecording(id, result)
+        }
+        pipelinedConversions += 1
+        automaticFastTransferTimer?.invalidate(); automaticFastTransferTimer = nil
+        transferID = nil; transferring = false; clearTransferProgress()
+        downloadNext()
+    }
+    private func publishPipelinedRecording(_ id: NativeRecordingIdentity, _ result: Result<(mp3: URL, highlights: [Double]?), Error>) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let converted = try result.get()
+                _ = try await self.library?.publishCompletedMP3(converted.mp3, for: id, recorderHighlights: converted.highlights)
+                self.downloadedForAnalysis.append(id)
+                if self.transferID == nil { self.status = VL.text("Запись сохранена на Mac") }
+            } catch {
+                self.library?.failTransfer(id, message: error.localizedDescription)
+                self.status = error.localizedDescription
+            }
+            self.pipelinedConversions -= 1
+            guard self.pipelinedConversions == 0, self.transferID == nil, !self.transferring else { return }
+            if self.syncing { self.downloadNext() } else { self.finishSyncAnalysis() }
+        }
     }
     /// Executable regression check: no Bluetooth, production library or models.
     func verifySyncPreservesDetail() {
@@ -861,7 +1083,10 @@ import NotePinTransport
         conversation.identities[person.id]=person
         select(id)
         precondition(analysisID==version && history=="saved" && progress==17 && focusedSegment==3)
-        syncing=true; downloadNext()
+        syncing=true; pipelinedConversions=1; downloadNext()
+        precondition(syncing && busy)
+        pipelinedConversions=0; downloadNext()
+        precondition(!syncing && !busy)
         precondition(selected==id && analysisID==version && history=="saved")
         precondition(progress==17 && duration==47 && waveform==[0.2,0.8])
         precondition(conversation.identities[person.id]==person && playbackNavigationID==navigation)
@@ -896,6 +1121,7 @@ import NotePinTransport
         syncing = true; connect()
     }
     func disconnect() {
+        automaticFastTransferTimer?.invalidate(); automaticFastTransferTimer = nil
         if wifiTransfer != nil || wifiStartTask != nil {
             finishFastTransfer(message: VL.text("Передача отменена пользователем. Сохранённые записи не изменены."), cancel: true)
             return
@@ -947,6 +1173,7 @@ import NotePinTransport
                 try wifiTransfer.download(file, to: root.appendingPathComponent("recording.plaudaudio"))
             } else {
                 driver?.download(recording: file, to: root.appendingPathComponent("recording.plaudaudio"))
+                scheduleAutomaticFastTransfer(for: item.identity, byteSize: Int(file.byteSize))
             }
         } catch {
             if wifiTransfer != nil {
@@ -1088,6 +1315,7 @@ import NotePinTransport
         playbackNavigationID=UUID()
     }
     func stop() async {
+        localAPIServer?.stop()
         conferenceMonitor?.shutdown()
         await permanentDeletionTask?.value
         await macRecorder.stop()
@@ -1145,7 +1373,30 @@ extension NativeMacModel {
         if doNotShowAgain { VectaRuntimePreferences.synchronization.set(true, forKey: "Vecta.fastTransfer.skipNetworkWarning") }
         beginFastTransfer()
     }
+    func setAutomaticFastTransfer(_ enabled: Bool) {
+        automaticFastTransfer = enabled
+        VectaRuntimePreferences.synchronization.set(enabled, forKey: "Vecta.fastTransfer.automatic")
+        if !enabled { automaticFastTransferTimer?.invalidate(); automaticFastTransferTimer = nil }
+    }
+    /// Bluetooth moves about an hour of audio in 11 minutes, so a file over 1.5 MB (~6 min
+    /// of audio) switches to Fast transfer after 5 s, a smaller one after 60 s, when enabled.
+    private func scheduleAutomaticFastTransfer(for identity: NativeRecordingIdentity, byteSize: Int, after delay: TimeInterval? = nil) {
+        automaticFastTransferTimer?.invalidate()
+        guard automaticFastTransfer else { return }
+        automaticFastTransferTimer = Timer.scheduledTimer(withTimeInterval: delay ?? (byteSize > 1_500_000 ? 5 : 60), repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.automaticFastTransfer, self.transferID == identity, self.wifiTransfer == nil, self.showsFastTransfer else { return }
+                guard self.canStartFastTransfer else { self.scheduleAutomaticFastTransfer(for: identity, byteSize: byteSize, after: 5); return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let recent = (self.automaticFastTransferAttempts[identity] ?? []).filter { now - $0 < 3600 }
+                guard recent.count < 3 else { return }
+                self.automaticFastTransferAttempts[identity] = recent + [now]
+                self.beginFastTransfer()
+            }
+        }
+    }
     private func beginFastTransfer() {
+        automaticFastTransferTimer?.invalidate(); automaticFastTransferTimer = nil
         #if VECTA_DEVELOPMENT
         guard !CommandLine.arguments.contains("--verify-ui"), !CommandLine.arguments.contains("--verify-conversation") else {
             status = VL.text("Проверка UI: Wi‑Fi и транспорт отключены."); return
@@ -1167,7 +1418,10 @@ extension NativeMacModel {
         }
         transfer.onFileReceived = { [weak self, weak driver] rawURL in
             guard let self, let driver, self.connectionAttempt == attempt, self.wifiCleanupTask == nil else { return }
-            do { try driver.finishWiFiRecording(rawURL) }
+            do {
+                if self.syncing, !self.syncQueue.isEmpty { try self.continueSyncWhileConverting(rawURL, driver: driver) }
+                else { try driver.finishWiFiRecording(rawURL) }
+            }
             catch { self.finishFastTransfer(message: VL.text("Не удалось подготовить переданную запись. Исходный файл на PLAUD сохранён."), cancel: true) }
         }
         transfer.onFailure = { [weak self] message in
@@ -1207,6 +1461,7 @@ extension NativeMacModel {
         }
     }
     private func finishFastTransfer(message: String, cancel: Bool) {
+        automaticFastTransferTimer?.invalidate(); automaticFastTransferTimer = nil
         guard wifiCleanupTask == nil, let transfer = wifiTransfer else { return }
         let start = wifiStartTask
         start?.cancel()

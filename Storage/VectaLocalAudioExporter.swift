@@ -150,8 +150,11 @@ final class VectaLocalAudioExporter {
                         format: interpretation, createdAt: Date(), summaryOnly: transcriptRequestID != nil, transcriptRequestID: transcriptRequestID, summaryModel: try (automaticSettings?.model ?? store.summaryModel()))
                     request.outputLanguage=VL.language.rawValue
                     request.conference=automaticSettings?.conference
-                    // Freeze the recognition engine with the job; Whisper requests keep the legacy shape.
-                    if transcriptRequestID == nil, try store.speechEngine() == .gigaam { request.speechEngine = .gigaam }
+                    // Freeze the recognition engine with the job (GigaAM v3 or Parakeet TDT v3).
+                    if transcriptRequestID == nil {
+                        let engine = try store.speechEngine()
+                        request.speechEngine = engine == .whisper ? .parakeet : engine
+                    }
                     request.summaryTemplate=summaryTemplate
                     request.visualEnabled=try (visualEnabled ?? automaticSettings?.visual ?? store.automaticAISettings().visual)
                     request.visualSummaryModel=request.selectedSummaryModel

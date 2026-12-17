@@ -116,7 +116,8 @@ enum GigaAMSpeech {
             completed = saved.completed; seconds = saved.seconds; words = saved.words; unaligned = saved.unaligned
         }
         if completed < windows.count {
-            Memory.cacheLimit = 256 * 1024 * 1024
+            Memory.cacheLimit = 128 * 1024 * 1024
+            Memory.memoryLimit = min(4 * 1024 * 1024 * 1024, Int(Double(ProcessInfo.processInfo.physicalMemory) * 0.5))
             event("loading", 0, windows.count)
             let loadStart = Date()
             let model = try GigaAMModel(directory: directory)
@@ -124,11 +125,14 @@ enum GigaAMSpeech {
             event("recognition", completed, windows.count, load)
             for window in windows.dropFirst(completed) {
                 try Task.checkCancellation()
-                let samples = try readWindow(audio, start: window.start, end: window.end)
-                let started = Date()
-                let recognized = try model.transcribe(samples)
-                seconds += Date().timeIntervalSince(started)
-                let length = Double(samples.count) / 16000
+                let (recognized, length, elapsed): ([GigaAMWord], Double, Double) = try autoreleasepool {
+                    let samples = try readWindow(audio, start: window.start, end: window.end)
+                    let started = Date()
+                    let words = try model.transcribe(samples)
+                    let dt = Date().timeIntervalSince(started)
+                    return (words, Double(samples.count) / 16000, dt)
+                }
+                seconds += elapsed
                 for word in recognized {
                     guard word.start.isFinite, word.end.isFinite, word.start >= 0, word.end >= word.start, word.start < length else {
                         unaligned.append(UnalignedWord(chunk: window.index, start: word.start.isFinite ? word.start : -1, end: word.end.isFinite ? word.end : -1, text: word.text)); continue

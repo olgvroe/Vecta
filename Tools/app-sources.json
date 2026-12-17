@@ -29,6 +29,7 @@
   "App/NativeBatchAnalysis.swift",
   "App/NativeSyncSchedule.swift",
   "App/NativeMacApp.swift",
+  "App/NativeLocalAPI.swift",
   "App/NativeWaveform.swift",
   "App/NativeSummaryCatalog.swift",
   "App/NativeExperience.swift",

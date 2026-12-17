@@ -28,6 +28,64 @@ extension NativeAnalysisQueue.Job {
         batchFailures == 0 ? VL.text("Расшифровки и саммари готовы. Ранее созданные результаты сохранены.")
             : VL.text("Обработка завершена. Не удалось обработать записей: \(batchFailures). Повторите обработку нужной записи на её экране.")
     }
+
+    func enqueueAllUnprocessed(includeSummary: Bool) {
+        guard purgingRecording == nil, !batchScanning, let library, let host = localAI, let queue = analysisQueue else { return }
+        guard host.supported else {
+            batchMessage = VL.text("Локальная обработка доступна с macOS 15.")
+            return
+        }
+        let localItems = orderedItems(oldestFirst: false).filter { $0.audioURL != nil }
+        guard !localItems.isEmpty else {
+            batchMessage = VL.text("Нет скачанных на Mac записей для обработки.")
+            return
+        }
+        let scope = NativeLibraryOperationScope(library: library, host: host, generation: libraryGeneration)
+        batchScanning = true
+        batchMessage = VL.text("Проверяем записи для очереди…")
+        Task {
+            defer { if ownsLibraryOperation(scope, checkCancellation: false) { batchScanning = false } }
+            var targets: [NativeRecordingIdentity] = []
+            for item in localItems {
+                guard ownsLibraryOperation(scope) else { return }
+                let history = (try? await library.localHistory(for: item.identity)) ?? []
+                let legacy = try? await library.legacyHistory(for: item.identity)
+                let decision = NativeAnalysisPolicy.decision(
+                    history: history,
+                    legacyTranscript: item.local?.transcript,
+                    legacySummary: (legacy?.results ?? []).contains { !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                )
+                switch decision {
+                case .full:
+                    targets.append(item.identity)
+                case .summaryOnly:
+                    if includeSummary { targets.append(item.identity) }
+                case .complete, .waiting:
+                    break
+                }
+            }
+            guard ownsLibraryOperation(scope) else { return }
+            guard !targets.isEmpty else {
+                batchMessage = includeSummary
+                    ? VL.text("У всех скачанных записей уже есть расшифровка и саммари.")
+                    : VL.text("Все скачанные записи уже расшифрованы.")
+                return
+            }
+            do {
+                if queue.jobs.isEmpty { batchFailures = 0 }
+                let settings = automaticPostSyncSettings(includeSummary: includeSummary)
+                let recipe = try automaticRecipeSnapshot(settings: settings)
+                try queue.append(targets, settings: settings, recipeSnapshot: recipe)
+                batchCount = queue.jobs.count
+                batchMessage = includeSummary
+                    ? VL.text("В очереди на расшифровку и саммари: \(targets.count)")
+                    : VL.text("В очереди на расшифровку: \(targets.count)")
+                await pumpAnalysisQueue()
+            } catch {
+                batchMessage = VL.text("Не удалось сохранить очередь обработки: ") + error.localizedDescription
+            }
+        }
+    }
     func pumpAnalysisQueue(historyReader: ((NativeRecordingIdentity) async throws -> [AIProcessingResult])? = nil) async {
         guard !Task.isCancelled, purgingRecording == nil, localAI?.queuePaused != true, !batchChecking, let queue = analysisQueue, let job = queue.jobs.first,
               let library, let host = localAI else { return }
@@ -74,8 +132,10 @@ extension NativeAnalysisQueue.Job {
                 if result.stage != .completed || result.visualError != nil { batchFailures += 1 }
                 batchMessage = result.stage == .completed ? (queue.jobs.isEmpty ? batchCompletionMessage : VL.text("В очереди обработки: \(queue.jobs.count)"))
                     : VL.text("Обработка записи остановлена: ") + (result.error ?? result.stage.title)
-                if result.stage == .completed, !result.request.wantsSummary {
-                    batchMessage = VL.text("Расшифровка готова. Автоматическое саммари для этой конференции отключено.")
+                if result.stage == .completed, !result.request.wantsSummary, queue.jobs.isEmpty {
+                    batchMessage = job.conferenceBundleID != nil
+                        ? VL.text("Расшифровка готова. Автоматическое саммари для этой конференции отключено.")
+                        : VL.text("Расшифровка и разделение по спикерам готовы.")
                 }
                 if selected == job.identity { await reloadAnalysis() }
                 return
@@ -90,6 +150,13 @@ extension NativeAnalysisQueue.Job {
             guard ownsQueue() else { return }
             let legacy = try await library.legacyHistory(for: job.identity)
             guard ownsQueue() else { return }
+            let settings=job.settings ?? host.automaticSettings
+            guard settings.model.isProductionModel else {
+                batchMessage=AIProcessingError.retiredModel.localizedDescription
+                return // Preserve queued settings until an explicit new MLX request.
+            }
+            let summaryNeeded = settings.conference?.summary ?? true
+            let diarizationNeeded = settings.conference?.diarization ?? true
             let decision = NativeAnalysisPolicy.decision(history: history, legacyTranscript: item.local?.transcript,
                 legacySummary: legacy.results.contains { !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             let source: UUID?
@@ -101,20 +168,21 @@ extension NativeAnalysisQueue.Job {
             case .waiting:
                 if let active = history.first(where: { $0.stage.isActive }) { try queue.attach(active.request.id, to: job.identity) }
                 return
-            case .summaryOnly(let id): source = id
+            case .summaryOnly(let id):
+                if !summaryNeeded {
+                    try queue.remove(job.identity)
+                    if queue.jobs.isEmpty { batchMessage = VL.text("Расшифровка и разделение по спикерам готовы.") }
+                    return
+                }
+                source = id
             case .full: source = nil
             }
-            let settings=job.settings ?? host.automaticSettings
-            guard settings.model.isProductionModel else {
-                batchMessage=AIProcessingError.retiredModel.localizedDescription
-                return // Preserve queued settings until an explicit new MLX request.
-            }
-            let summaryNeeded = settings.conference?.summary ?? true
-            let diarizationNeeded = settings.conference?.diarization ?? true
             let needed = (summaryNeeded ? [settings.model.rawValue] : []) +
                 (source == nil ? host.speechEngine.modelIDs(diarization: diarizationNeeded) : [])
             guard host.supported, needed.allSatisfy({ host.statuses[$0]?.state == .installed }) else {
-                batchMessage = VL.text("Очередь сохранена. Для обработки установите выбранную модель распознавания, SpeakerKit и выбранную модель Qwen в разделе «Локальный ИИ».")
+                batchMessage = summaryNeeded
+                    ? VL.text("Очередь сохранена. Для обработки установите выбранную модель распознавания, SpeakerKit и выбранную модель Qwen в разделе «Локальный ИИ».")
+                    : VL.text("Очередь сохранена. Для расшифровки установите выбранную модель распознавания и SpeakerKit в разделе «Локальный ИИ».")
                 return
             }
             guard ownsQueue() else { return }

@@ -109,7 +109,12 @@ enum VectaSpeechPipeline {
         let checkpointURL=request.speechCheckpointURL(for:output)
         var completed=0,asrSeconds=0.0
         let windows=try AIStreamingConfiguration(chunkSeconds:request.speechWindowSeconds.chunk,overlapSeconds:request.speechWindowSeconds.overlap,pauseAware:false).windows(duration:duration)
-        let engineName=request.selectedSpeechEngine == .gigaam ? "GigaAM v3 (MLX)" : "Whisper"
+        let engineName: String
+        switch request.selectedSpeechEngine {
+        case .gigaam: engineName = "GigaAM v3 (MLX)"
+        case .parakeet: engineName = "Parakeet TDT v3 (MLX)"
+        case .whisper: engineName = "Whisper"
+        }
         let checkpointValues=try? checkpointURL.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
         if checkpointValues?.isRegularFile==true,checkpointValues?.isSymbolicLink != true,
            (checkpointValues?.fileSize ?? 0)<32_000_000,
@@ -133,8 +138,8 @@ enum VectaSpeechPipeline {
         }
         try save(false)
         var whisperLoad=0.0
-        // GigaAM recognition runs in the MLX worker before this process starts.
-        if completed < windows.count, request.selectedSpeechEngine == .gigaam { throw AIProcessingError.invalidTranscript }
+        // MLX speech engines (GigaAM v3, Parakeet TDT v3) run in VectaMLX before this process starts.
+        if completed < windows.count, request.selectedSpeechEngine.isMLX { throw AIProcessingError.invalidTranscript }
         if completed < windows.count {
         let loadStart=ProcessInfo.processInfo.systemUptime
         let remainingWindows=windows.count-completed
@@ -237,12 +242,27 @@ enum VectaSpeechPipeline {
         try Task.checkCancellation()
         let diarizationSeconds=Date().timeIntervalSince(diarizationStart)
         embeddingCount=(result.timings as? PyannoteDiarizationTimings)?.numberOfEmbeddings
-        timeline=try result.segments.map { s in
-            guard let id=s.speaker.speakerId,s.startTime.isFinite,s.endTime.isFinite,s.startTime>=0,s.endTime>=s.startTime,Double(s.startTime)<duration else { throw AIProcessingError.invalidTranscript }
-            return SpeakerInterval(start:Double(s.startTime),end:min(duration,Double(s.endTime)),globalID:id)
+        timeline = try result.segments.flatMap { s -> [SpeakerInterval] in
+            guard s.startTime.isFinite, s.endTime.isFinite, s.startTime >= 0, s.endTime >= s.startTime else {
+                throw AIProcessingError.invalidTranscript
+            }
+            guard Double(s.startTime) < duration else { return [] }
+            let start = Double(s.startTime), end = min(duration, Double(s.endTime))
+            switch s.speaker {
+            case .speakerId(let id):
+                return [SpeakerInterval(start: start, end: end, globalID: id)]
+            case .multiple(let ids):
+                // Preserve overlapping speaker intervals so attribution marks ambiguity honestly.
+                return ids.map { SpeakerInterval(start: start, end: end, globalID: $0) }
+            case .noMatch:
+                return []
+            }
         }
         centroids=Dictionary(uniqueKeysWithValues:result.speakerCentroidEmbeddings.map{(String($0.key),$0.value)})
-        guard !timeline.isEmpty,embeddingCount.map({$0>0}) ?? false else { throw AIProcessingError.invalidTranscript }
+        // Very short clips (<5s) may yield no SpeakerKit embeddings; preserve recognized words without failing.
+        if timeline.isEmpty && duration >= 5 && (embeddingCount ?? 0) == 0 {
+            throw AIProcessingError.invalidTranscript
+        }
         phase="attributing";state.stage = .aligning;try save(false)
         // Sweep only active intervals instead of scanning the entire timeline for every word.
         let sorted=timeline.sorted {$0.start<$1.start}
@@ -271,7 +291,7 @@ enum VectaSpeechPipeline {
         try save(true)
         await speaker.unloadModels()
         let path=ProcessInfo.processInfo.environment["VECTA_ASR_PROFILE_PATH"] ?? output.appendingPathExtension("metrics.json").path
-        let metrics:[String:Any]=["mode":"B","engine":request.selectedSpeechEngine.rawValue,"asrSeconds":asrSeconds,"diarizationSeconds":diarizationSeconds,"modelLoadSeconds":whisperLoad+speakerLoad,"chunks":windows.count,"numberOfEmbeddings":embeddingCount!,"numberOfSpeakers":result.speakerCount,"errors":0,"partial":false,"contentCompletenessVerified":false,"sdkInternalErrorCountAvailable":false,"unalignedWords":unaligned.count,"resolvedWords":words.filter{$0.globalID != nil}.count,"totalWords":words.count]
+        let metrics:[String:Any]=["mode":"B","engine":request.selectedSpeechEngine.rawValue,"asrSeconds":asrSeconds,"diarizationSeconds":diarizationSeconds,"modelLoadSeconds":whisperLoad+speakerLoad,"chunks":windows.count,"numberOfEmbeddings":embeddingCount ?? 0,"numberOfSpeakers":result.speakerCount,"errors":0,"partial":false,"contentCompletenessVerified":false,"sdkInternalErrorCountAvailable":false,"unalignedWords":unaligned.count,"resolvedWords":words.filter{$0.globalID != nil}.count,"totalWords":words.count]
         if let data=try? JSONSerialization.data(withJSONObject:metrics,options:.prettyPrinted) { try? privateWrite(data,URL(fileURLWithPath:path)) }
         } catch {
             await speaker.unloadModels()

@@ -54,16 +54,43 @@ enum AIProviderID: String, Codable, CaseIterable {
 /// Local speech-recognition engine. Speaker diarization (SpeakerKit) and every
 /// downstream stage are shared; only word recognition differs.
 enum AISpeechEngineID: String, Codable, CaseIterable, Identifiable {
-    case whisper, gigaam
+    case whisper, gigaam, parakeet
+    /// Engines shown in the UI; Whisper stays decodable for historical records only.
+    static var selectableCases: [Self] { [.gigaam, .parakeet] }
     var id: String { rawValue }
+    var isMLX: Bool { self == .gigaam || self == .parakeet }
     /// Model IDs required for recognition with this engine (diarization adds "speaker").
-    var recognitionModelIDs: [String] { self == .gigaam ? ["gigaam"] : ["whisper", "tokenizer"] }
+    var recognitionModelIDs: [String] {
+        switch self {
+        case .gigaam: return ["gigaam"]
+        case .parakeet: return ["parakeet"]
+        case .whisper: return ["whisper", "tokenizer"]
+        }
+    }
     func modelIDs(diarization: Bool = true) -> [String] { recognitionModelIDs + (diarization ? ["speaker"] : []) }
-    var title: String { self == .gigaam ? VL.text("GigaAM v3 · русская речь") : VL.text("Whisper · английская и другие языки") }
+    var title: String {
+        switch self {
+        case .gigaam: return VL.text("GigaAM v3 · русская речь")
+        case .parakeet: return VL.text("Parakeet TDT v3 · английский и 24 языка")
+        case .whisper: return VL.text("Whisper · архив")
+        }
+    }
+    var shortTitle: String {
+        switch self {
+        case .gigaam: return "GigaAM v3"
+        case .parakeet: return "Parakeet TDT v3"
+        case .whisper: return "Whisper"
+        }
+    }
     var description: String {
-        self == .gigaam
-            ? VL.text("Модель Сбера GigaAM v3 на MLX. Распознаёт только русский язык, расставляет пунктуацию и обычно точнее Whisper на русской речи.")
-            : VL.text("WhisperKit · Whisper large-v3 Turbo. Многоязычная модель, подходит для английской речи и смешанных записей.")
+        switch self {
+        case .gigaam:
+            return VL.text("Модель Сбера GigaAM v3 на MLX. Распознаёт русский язык с пунктуацией, запускается за ~1 с и занимает 0 МБ в простое.")
+        case .parakeet:
+            return VL.text("NVIDIA Parakeet TDT 0.6B v3 на MLX. Высокая точность для английского и 24 европейских языков (включая русский), запускается за ~1 с и занимает 0 МБ в простое.")
+        case .whisper:
+            return VL.text("Архивный движок WhisperKit.")
+        }
     }
 }
 
@@ -105,7 +132,7 @@ struct LocalAISettingsSnapshot: Codable, Equatable {
     func validate() throws {
         let known=Set(["whisper", "speaker", "tokenizer", "qwen", "qwen4b"])
         let current=Set(["whisper", "speaker", "tokenizer", "qwen4b", "qwen9b"])
-        guard (models.count == 5 && Set(models.map(\.id)) == current || models.count == 6 && Set(models.map(\.id)) == current.union(["gigaam"]) || models.count == 5 && Set(models.map(\.id)) == known || models.count == 6 && Set(models.map(\.id)) == known.union(["qwen9b"]) || models.count == 7 && Set(models.map(\.id)) == known.union(["qwen9b", "qwen06b"])),
+        guard (models.count == 5 && Set(models.map(\.id)) == current || models.count == 6 && Set(models.map(\.id)) == current.union(["gigaam"]) || models.count == 7 && Set(models.map(\.id)) == current.union(["gigaam", "parakeet"]) || models.count == 5 && Set(models.map(\.id)) == known || models.count == 6 && Set(models.map(\.id)) == known.union(["qwen9b"]) || models.count == 7 && Set(models.map(\.id)) == known.union(["qwen9b", "qwen06b"])),
               models.allSatisfy({ $0.size > 0 && $0.size < 8_000_000_000 && $0.received >= 0 && $0.title.count < 200 && $0.variant.count < 200 })
         else { throw AIProcessingError.invalidRequest }
     }
@@ -122,7 +149,7 @@ struct LocalAISettingsCommand: Codable, Equatable {
         if action == .refresh {
             guard modelID == nil else { throw AIProcessingError.invalidRequest }
         } else {
-            guard let modelID, ["whisper", "speaker", "tokenizer", "gigaam", "qwen", "qwen4b", "qwen9b", "qwen06b"].contains(modelID),
+            guard let modelID, ["whisper", "speaker", "tokenizer", "gigaam", "parakeet", "qwen", "qwen4b", "qwen9b", "qwen06b"].contains(modelID),
                   action != .selectSummaryModel || AISummaryModelID(rawValue: modelID) != nil
             else { throw AIProcessingError.invalidRequest }
         }
@@ -306,19 +333,36 @@ struct AIProcessingRequest: Codable, Equatable {
     /// Absent in requests created before engine selection: those use Whisper.
     var speechEngine: AISpeechEngineID? = nil
     var selectedSpeechEngine: AISpeechEngineID { speechEngine ?? .whisper }
-    /// GigaAM was trained on utterances up to ~25 s; Whisper keeps 60 s windows.
-    var speechWindowSeconds: (chunk: Double, overlap: Double) { selectedSpeechEngine == .gigaam ? (20, 2) : (60, 3) }
+    /// GigaAM uses 20 s windows, Parakeet uses 30 s windows, legacy Whisper keeps 60 s windows.
+    var speechWindowSeconds: (chunk: Double, overlap: Double) {
+        switch selectedSpeechEngine {
+        case .gigaam: return (20, 2)
+        case .parakeet: return (30, 3)
+        case .whisper: return (60, 3)
+        }
+    }
     var wantsDiarization: Bool { conference?.diarization ?? true }
     var wantsSummary: Bool { conference?.summary ?? true }
     var resultLanguage:VectaLanguage {outputLanguage.flatMap(VectaLanguage.init(rawValue:)) ?? .russian}
     var speechCheckpointVersion:Int {outputLanguage == nil ? 1:2}
-    var speechDecodingPolicy:String {selectedSpeechEngine == .gigaam ? "gigaam-v3-e2e-rnnt-v1" : outputLanguage == nil ? "forced-ru-v1":"automatic-v1"}
+    var speechDecodingPolicy:String {
+        switch selectedSpeechEngine {
+        case .gigaam: return "gigaam-v3-e2e-rnnt-v1"
+        case .parakeet: return "parakeet-tdt-0.6b-v3-v1"
+        case .whisper: return outputLanguage == nil ? "forced-ru-v1":"automatic-v1"
+        }
+    }
     func acceptsSpeechCheckpoint(version:Int,outputLanguage:String?,decodingPolicy:String?)->Bool {
         version==speechCheckpointVersion && outputLanguage==self.outputLanguage &&
         (decodingPolicy ?? "forced-ru-v1")==speechDecodingPolicy
     }
     func speechCheckpointURL(for output:URL)->URL {
-        let name=selectedSpeechEngine == .gigaam ? "speech-gigaam-v3-"+resultLanguage.rawValue+"-"+audioSHA256 : outputLanguage == nil ? "speech-v1-"+audioSHA256 : "speech-v2-"+resultLanguage.rawValue+"-auto-"+audioSHA256
+        let name: String
+        switch selectedSpeechEngine {
+        case .gigaam: name = "speech-gigaam-v3-"+resultLanguage.rawValue+"-"+audioSHA256
+        case .parakeet: name = "speech-parakeet-v3-"+resultLanguage.rawValue+"-"+audioSHA256
+        case .whisper: name = outputLanguage == nil ? "speech-v1-"+audioSHA256 : "speech-v2-"+resultLanguage.rawValue+"-auto-"+audioSHA256
+        }
         return output.deletingLastPathComponent().appendingPathComponent(name+".json")
     }
     var selectedVisualModel:AISummaryModelID { visualSummaryModel ?? .qwen9b }
@@ -1565,7 +1609,7 @@ struct AIProgressPlan {
         weights=values;calibrated=known
     }
     static func model(_ stage:AIProcessingStage,result:AIProcessingResult)->String {
-        switch stage {case .loadingSummary,.summarizing:return result.request.selectedSummaryModel.rawValue;case .visualizing:return result.visualModel ?? result.request.selectedVisualModel.rawValue;case .diarizing:return "speaker";default:return result.request.selectedSpeechEngine == .gigaam ? "gigaam":"whisper"}
+        switch stage {case .loadingSummary,.summarizing:return result.request.selectedSummaryModel.rawValue;case .visualizing:return result.visualModel ?? result.request.selectedVisualModel.rawValue;case .diarizing:return "speaker";default:return result.request.selectedSpeechEngine.rawValue}
     }
     static func bucket(_ stage:AIProcessingStage,result:AIProcessingResult)->Int {
         let size:[Double]=[60,600,1800,3600,7200,14400,21600]

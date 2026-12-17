@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct NativeMacView: View {
     @ObservedObject var model: NativeMacModel
@@ -7,10 +8,11 @@ struct NativeMacView: View {
     @AppStorage("vecta.sidebarCollapsed") private var compactSidebar = false
     @AppStorage("vecta.librarySort") private var oldestFirst = false
     @AppStorage("vecta.appearance") private var appearance="dark"
+    @AppStorage("vecta.skipDeleteToTrashConfirmation") private var skipDeleteConfirmation = false
     @FocusState private var searchFocused:Bool
     @State private var hovered: NativeRecordingIdentity?
-    @State private var deletingRecording: NativeLibraryItem?
     @State private var showingRecordingTrash = false
+    @State private var dropTargeted = false
     var body: some View {
         HStack(spacing: 0) {
             sidebar.frame(width: compactSidebar ? 62 : 210)
@@ -59,6 +61,27 @@ struct NativeMacView: View {
                 }.font(.system(size: 11)).foregroundColor(Ink.muted).padding(.horizontal, 28).padding(.vertical, 12)
             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Ink.canvas)
         }.foregroundColor(Ink.text).font(.system(size: 14)).preferredColorScheme((VectaAppearance(rawValue:appearance) ?? .dark).scheme).tint(Ink.text)
+            .overlay {
+                if dropTargeted {
+                    ZStack {
+                        Ink.canvas.opacity(0.84)
+                        VStack(spacing: 14) {
+                            Image(systemName: "waveform.badge.plus").font(.system(size: 40, weight: .light))
+                            Text(VL.text("Отпустите аудиофайлы для импорта и расшифровки")).font(.system(size: 16, weight: .semibold))
+                            Text("MP3, M4A, WAV, AIFF, CAF, OGG, Opus").font(.system(size: 12)).foregroundColor(Ink.secondary)
+                        }
+                        .padding(32)
+                        .background(Ink.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Ink.text.opacity(0.5), style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
+                        .cornerRadius(14)
+                    }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+                handleAudioDrop(providers)
+            }
             .overlay(alignment: .bottom) {
                 if let feedback = model.voiceFeedback {
                     Label(feedback, systemImage: "checkmark.circle.fill")
@@ -86,16 +109,64 @@ struct NativeMacView: View {
                 if CommandLine.arguments.contains("--verify-device-setup") { model.showingDeviceSetup = true }
                 #endif
             }
-            .confirmationDialog(VL.text("Удалить запись?"), isPresented: Binding(get: { deletingRecording != nil }, set: { if !$0 { deletingRecording = nil } })) {
-                Button(VL.text("Удалить запись"), role: .destructive) { if let item = deletingRecording { model.deleteRecording(item.identity) }; deletingRecording = nil }
-                Button(VL.text("Отмена"), role: .cancel) { deletingRecording = nil }
-            } message: {
-                Text("«" + (deletingRecording?.title ?? VL.text("Запись")) + VL.text("» будет перемещена в корзину Vecta вместе с расшифровками и саммари. Её можно восстановить. Запись на Plaud сохранится и не вернётся при синхронизации."))
-            }
             .sheet(isPresented: $showingRecordingTrash) { NativeRecordingTrash(model: model) }
             .task(id:model.libraryCorpusFingerprint) {model.refreshLibraryIndex()}
             .task { if !VectaRuntimePreferences.isVerification { await model.start() } }
     }
+    private func requestDeleteRecording(_ item: NativeLibraryItem) {
+        if skipDeleteConfirmation {
+            model.deleteRecording(item.identity)
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = VL.text("Удалить запись?")
+        alert.informativeText = "«" + item.title + VL.text("» будет перемещена в корзину Vecta вместе с расшифровками и саммари. Её можно восстановить. Запись на Plaud сохранится и не вернётся при синхронизации.")
+        let deleteButton = alert.addButton(withTitle: VL.text("Удалить запись"))
+        deleteButton.hasDestructiveAction = true
+        alert.addButton(withTitle: VL.text("Отмена"))
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = VL.text("Больше не показывать")
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            if alert.suppressionButton?.state == .on { skipDeleteConfirmation = true }
+            model.deleteRecording(item.identity)
+        }
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    private func handleAudioDrop(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !matching.isEmpty else { return false }
+        Task {
+            var urls: [URL] = []
+            for provider in matching {
+                let resolved: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                            continuation.resume(returning: url)
+                        } else if let url = item as? URL {
+                            continuation.resume(returning: url)
+                        } else if let string = item as? String, let url = URL(string: string) {
+                            continuation.resume(returning: url)
+                        } else {
+                            continuation.resume(returning: nil)
+                        }
+                    }
+                }
+                if let resolved { urls.append(resolved) }
+            }
+            await MainActor.run {
+                if !urls.isEmpty { model.importDroppedAudio(urls) }
+            }
+        }
+        return true
+    }
+
     private var unavailable: some View {
         VStack(spacing: 16) {
             ScreenTitle(title: VL.text("Подготовка библиотеки"))
@@ -126,21 +197,51 @@ struct NativeMacView: View {
             Spacer()
                 Button { model.destination = .device } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "externaldrive.fill").font(.system(size: 23)).foregroundColor(Ink.secondary)
+                        VStack(spacing: 3) {
+                            Image(systemName: "externaldrive.fill").font(.system(size: 23)).foregroundColor(Ink.secondary)
+                            if compactSidebar, let battery = sidebarBattery { Text("\(battery)%").font(.system(size: 9, weight: .semibold)).monospacedDigit().foregroundColor(batteryColor(battery)) }
+                        }
                         if !compactSidebar { VStack(alignment: .leading, spacing: 5) {
                             Text(model.savedDevice?.model.displayName ?? VL.text("Plaud не выбран")).font(.system(size: 12, weight: .medium)).lineLimit(1)
                             HStack(spacing: 4) {
                                 Circle().fill(model.connected ? Ink.success : Ink.muted).frame(width: 5, height: 5)
-                                Text(model.connected ? VL.text("Подключён") : (model.savedDevice == nil ? VL.text("Устройство не выбрано") : VL.text("Готов к синхронизации")))
+                                Text(model.connected ? VL.text("Подключён") : (model.savedDevice == nil ? VL.text("Устройство не выбрано") : VL.text("Готов к синхронизации"))).lineLimit(1)
                             }.font(.system(size: 10)).foregroundColor(Ink.secondary)
+                            if let battery = sidebarBattery {
+                                HStack(spacing: 4) {
+                                    Image(systemName: batterySymbol(battery)).font(.system(size: 12))
+                                    Text("\(battery)%").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                                    if let read = batteryReadShort { Text("· " + read).font(.system(size: 10)).foregroundColor(Ink.muted).lineLimit(1) }
+                                }.foregroundColor(batteryColor(battery))
+                            }
                         } }
                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(model.destination == .device ? Ink.selection : Ink.surface).cornerRadius(8)
-                }.buttonStyle(.plain).help(VL.text("Открыть Plaud"))
+                }.buttonStyle(.plain).help(deviceCardHelp)
                     .accessibilityLabel(model.savedDevice?.model.displayName ?? VL.text("Подключить Plaud"))
-                    .accessibilityValue(model.connected ? VL.text("Подключён") : VL.text("Не подключён"))
+                    .accessibilityValue(deviceCardValue)
 
         }.padding(.horizontal, compactSidebar ? 10 : 14).padding(.vertical, 16).background(Ink.sidebar)
     }
+    /// Glanceable battery for the sidebar card; the last reported level stays (dimmed) between syncs.
+    private var sidebarBattery: Int? { model.savedDevice == nil ? nil : model.battery }
+    private var batteryLabel: String { model.connected ? VL.text("Заряд") : VL.text("Последний известный заряд") }
+    private var batteryReadShort: String? {
+        model.batteryReadAt.map { Calendar.current.isDateInToday($0) ? $0.vectaFormatted(date: .omitted, time: .shortened) : $0.formatted(.dateTime.month(.abbreviated).day().locale(VL.locale)) }
+    }
+    private var batteryReadFull: String { model.batteryReadAt.map { " · " + $0.vectaFormatted(date: .abbreviated, time: .shortened) } ?? "" }
+    private var deviceCardHelp: String {
+        guard let battery = sidebarBattery else { return VL.text("Открыть Plaud") }
+        return batteryLabel + " \(battery)%" + batteryReadFull
+    }
+    private var deviceCardValue: String {
+        let state = model.connected ? VL.text("Подключён") : VL.text("Не подключён")
+        guard let battery = sidebarBattery else { return state }
+        return state + ", " + batteryLabel + " \(battery)%" + batteryReadFull
+    }
+    private func batterySymbol(_ level: Int) -> String {
+        level >= 88 ? "battery.100percent" : level >= 63 ? "battery.75percent" : level >= 38 ? "battery.50percent" : level >= 13 ? "battery.25percent" : "battery.0percent"
+    }
+    private func batteryColor(_ level: Int) -> Color { level <= 15 ? Ink.error : model.connected ? Ink.text : Ink.muted }
     private var sidebarToggle: some View {
         Button { compactSidebar.toggle() } label: {
             Label(compactSidebar ? VL.text("Показать боковую панель") : VL.text("Скрыть боковую панель"), systemImage: "sidebar.left").labelStyle(.iconOnly)
@@ -169,6 +270,27 @@ struct NativeMacView: View {
             Button { showingRecordingTrash = true } label: { Label(VL.text("Корзина"), systemImage: "trash") }.buttonStyle(QuietButton()).help(VL.text("Удалённые записи")).accessibilityLabel(VL.text("Удалённые записи"))
             Button(VL.text("Импорт аудио…"),action:model.chooseAudioImport).buttonStyle(QuietButton()).disabled(model.library == nil || model.importingAudio)
             Button(action:model.refresh) {Label(model.savedDevice == nil ? VL.text("Подключить Plaud"):VL.text("Синхронизировать"),systemImage:"arrow.triangle.2.circlepath")}.buttonStyle(QuietButton(primary:true)).disabled(model.busy)
+            Menu {
+                Button { model.enqueueAllUnprocessed(includeSummary: false) } label: {
+                    Label(VL.text("Расшифровать все записи"), systemImage: "waveform")
+                }
+                Button { model.enqueueAllUnprocessed(includeSummary: true) } label: {
+                    Label(VL.text("Расшифровать и сделать саммари"), systemImage: "sparkles")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 9)
+                    .background(Ink.elevated)
+                    .foregroundColor(Ink.text)
+                    .cornerRadius(7)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(model.library == nil || model.localAI == nil || model.batchScanning)
+            .help(VL.text("Обработать все записи"))
+            .accessibilityLabel(VL.text("Обработать все записи"))
         }.fixedSize(horizontal:true,vertical:false)
     }
     private var library: some View {
@@ -178,16 +300,18 @@ struct NativeMacView: View {
                 VStack(alignment:.leading,spacing:12) { ScreenTitle(title:VL.text("Все записи")); libraryActions }
             }
             if model.importingAudio { HStack {ProgressView().controlSize(.small);Text(VL.text("Проверяем и сохраняем аудиофайл…"));Button(VL.text("Отменить")) {model.importTask?.cancel()}.buttonStyle(QuietButton())} }
-            HStack(spacing:10) {
-                Image(systemName:"sparkles").foregroundColor(Ink.muted)
-                TextField(VL.text("Спросите Vecta AI по всем вашим записям"),text:$model.search).textFieldStyle(.plain).focused($searchFocused).onSubmit(model.askLibraryQuestion)
-                if !model.search.isEmpty || model.hasLibraryQuestion {
-                    Button(action:model.clearLibraryQuestion) {Image(systemName:"xmark.circle.fill").foregroundColor(Ink.muted)}.buttonStyle(.plain).help(VL.text("Очистить вопрос и ответ")).accessibilityLabel(VL.text("Очистить вопрос и ответ"))
-                }
-                Button(action:model.askLibraryQuestion) {Image(systemName:"arrow.up").font(.system(size:12,weight:.semibold)).frame(width:28,height:28).background(Ink.text).foregroundColor(Ink.canvas).cornerRadius(7)}.buttonStyle(.plain).disabled(model.search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || model.search.count>2000).help(VL.text("Спросить Vecta AI")).accessibilityLabel(VL.text("Спросить Vecta AI"))
-            }.padding(12).background(Ink.surface).cornerRadius(9).frame(maxWidth:760)
-            if let validation=VectaUX.questionValidation(model.search) {Text(validation).font(.system(size:11)).foregroundColor(Ink.secondary)}
-            if !model.libraryIndexMessage.isEmpty {HStack {Text(model.libraryIndexMessage).font(.system(size:11)).foregroundColor(Ink.muted);if model.libraryAssetsMissing {Button(VL.text("Установить ресурсы поиска"),action:model.installLibrarySearchAssets).buttonStyle(.plain).font(.system(size:11))}}}
+            if model.libraryIndexingEnabled {
+                HStack(spacing:10) {
+                    Image(systemName:"sparkles").foregroundColor(Ink.muted)
+                    TextField(VL.text("Спросите Vecta AI по всем вашим записям"),text:$model.search).textFieldStyle(.plain).focused($searchFocused).onSubmit(model.askLibraryQuestion)
+                    if !model.search.isEmpty || model.hasLibraryQuestion {
+                        Button(action:model.clearLibraryQuestion) {Image(systemName:"xmark.circle.fill").foregroundColor(Ink.muted)}.buttonStyle(.plain).help(VL.text("Очистить вопрос и ответ")).accessibilityLabel(VL.text("Очистить вопрос и ответ"))
+                    }
+                    Button(action:model.askLibraryQuestion) {Image(systemName:"arrow.up").font(.system(size:12,weight:.semibold)).frame(width:28,height:28).background(Ink.text).foregroundColor(Ink.canvas).cornerRadius(7)}.buttonStyle(.plain).disabled(model.search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || model.search.count>2000).help(VL.text("Спросить Vecta AI")).accessibilityLabel(VL.text("Спросить Vecta AI"))
+                }.padding(12).background(Ink.surface).cornerRadius(9).frame(maxWidth:760)
+                if let validation=VectaUX.questionValidation(model.search) {Text(validation).font(.system(size:11)).foregroundColor(Ink.secondary)}
+                if !model.libraryIndexMessage.isEmpty {HStack {Text(model.libraryIndexMessage).font(.system(size:11)).foregroundColor(Ink.muted);if model.libraryAssetsMissing {Button(VL.text("Установить ресурсы поиска"),action:model.installLibrarySearchAssets).buttonStyle(.plain).font(.system(size:11))}}}
+            }
             if model.hasLibraryQuestion {
                 NativeLibraryAIResults(model:model)
             } else {
@@ -209,9 +333,9 @@ struct NativeMacView: View {
                                 HStack(spacing: 14) {
                                     Image(systemName: "waveform").font(.system(size: 20)).frame(width: 42, height: 42).background(Ink.elevated).cornerRadius(8)
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text(item.title).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                                        Text(item.displayTitle).font(.system(size: 16, weight: .medium)).lineLimit(1)
                                         HStack(spacing: 12) {
-                                            Text(item.createdAt.vectaFormatted(date: .abbreviated, time: .shortened))
+                                            if !item.usesDefaultTitle { Text(timeRange(from: item.createdAt, duration: item.duration)) }
                                             if item.duration > 0 { Text(clock(item.duration)) }
                                             Text(item.audioURL == nil ? VL.text("На диктофоне") : VL.text("На Mac"))
                                         }.font(.system(size: 11)).foregroundColor(Ink.muted)
@@ -220,7 +344,7 @@ struct NativeMacView: View {
                                     Image(systemName: item.audioURL == nil ? "arrow.down.circle" : "chevron.right").foregroundColor(Ink.muted)
                                 }.padding(.vertical, 13).padding(.horizontal, 12).contentShape(Rectangle())
                             }.buttonStyle(.plain)
-                            .contextMenu { Button(VL.text("Удалить запись"), role: .destructive) { deletingRecording = item }.disabled(!model.canDeleteRecording(item.identity)) }
+                            .contextMenu { Button(VL.text("Удалить запись"), role: .destructive) { requestDeleteRecording(item) }.disabled(!model.canDeleteRecording(item.identity)) }
                             .background(hovered == item.identity ? Ink.surface : .clear).cornerRadius(8).onHover { hovered = $0 ? item.identity : nil }
                             Rectangle().fill(Ink.border.opacity(0.7)).frame(height: 1).padding(.leading, 68)
                         }

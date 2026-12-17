@@ -7,6 +7,11 @@ enum NativeBranding {
         VectaLegacyPaths.migrateAutomaticSummary(defaults)
         return defaults.object(forKey: key) as? Bool ?? true
     }
+    static func automaticTranscription(defaults: UserDefaults = .standard) -> Bool {
+        let key = "Vecta.autoTranscribeAfterSync"
+        if let value = defaults.object(forKey: key) as? Bool { return value }
+        return automaticSummary(defaults: defaults)
+    }
     static func standaloneRoot(home: URL) -> URL {
         home.appendingPathComponent("Library/Application Support/VectaNative")
     }

@@ -26,6 +26,7 @@ import NotePinTransport
     private var cleanupTask: Task<String?, Never>?
     private var joinCleanupMessage: String?
     private var lastProgress: TimeInterval = 0
+    private var delivered = false
     var onReady: (() -> Void)?
     var onProgress: ((Int, Int) -> Void)?
     var onFileReceived: ((URL) -> Void)?
@@ -97,10 +98,16 @@ import NotePinTransport
     }
     private func receive(_ bytes: Data) {
         guard phase != .closing, phase != .closed else { return }
+        var command = "undecoded"
         do {
             // Modern-device traffic must authenticate with this BLE-negotiated key.
             // No ciphertext heuristic or plaintext fallback is used.
             let envelope = try WiFiEnvelope.decode(driver.openWiFiPDU(bytes))
+            command = String(envelope.command.rawValue)
+            if envelope.command == .power {
+                logger.notice("Recorder battery report ignored in phase \(String(describing: self.phase), privacy: .public)")
+                return
+            }
             if envelope.command == .heartbeat {
                 _ = try envelope.metadata(as: WiFiHeartbeat.self)
                 try send(WiFiHeartbeat(stamp: UInt64(Date().timeIntervalSince1970)))
@@ -114,6 +121,11 @@ import NotePinTransport
                 logger.notice("Encrypted recorder hello verified; handshake started")
                 try send(WiFiHandshake(token: driver.wifiOwnerToken, stamp: UInt64(Date().timeIntervalSince1970)))
             case .handshake:
+                if envelope.command == .sayHello {
+                    guard try envelope.metadata(as: WiFiSayHello.self).matches(serial: serial) else { throw Failure.invalidPeer }
+                    logger.notice("Repeated recorder hello ignored during handshake")
+                    return
+                }
                 let response = try envelope.metadata(as: WiFiHandshakeResponse.self)
                 guard response.accepted else { throw Failure.rejectedHandshake }
                 list = try WiFiFileListCollector(expectedUID: listRequestID)
@@ -158,6 +170,7 @@ import NotePinTransport
                         self.rawURL = nil; transfer = nil; phase = .ready; deadline?.invalidate()
                         logger.notice("WiFi recording received and byte count verified")
                         onProgress?(Int(state.receivedByteCount), Int(state.expectedSize))
+                        delivered = true
                         onFileReceived?(rawURL)
                     } else {
                         if ProcessInfo.processInfo.systemUptime - lastProgress >= 0.2 {
@@ -178,7 +191,7 @@ import NotePinTransport
             else if error is CryptoKitError { category = "packet-authentication" }
             else if let failure = error as? Failure { category = "peer-state-" + String(describing: failure) }
             else { category = "other" }
-            logger.error("WiFi response rejected in phase \(String(describing: self.phase), privacy: .public): \(category, privacy: .public); bytes=\(bytes.count, privacy: .public)")
+            logger.error("WiFi response rejected in phase \(String(describing: self.phase), privacy: .public): \(category, privacy: .public); command=\(command, privacy: .public); bytes=\(bytes.count, privacy: .public)")
             fail(VL.text("PLAUD передал несовместимый или неполный Wi‑Fi-ответ. Незавершённая запись не опубликована; файлы на диктофоне не удалялись."))
         }
     }
@@ -200,7 +213,12 @@ import NotePinTransport
     }
     private func fail(_ message: String) {
         guard phase != .closing, phase != .closed else { return }
-        logger.error("WiFi transfer stopped in phase \(String(describing: self.phase), privacy: .public)")
+        if phase == .ready, delivered {
+            logger.notice("Recorder ended Wi-Fi after delivering a recording; conversion continues: \(message, privacy: .public)")
+            phase = .closing; deadline?.invalidate(); socket?.stop()
+            return
+        }
+        logger.error("WiFi transfer stopped in phase \(String(describing: self.phase), privacy: .public): \(message, privacy: .public)")
         phase = .closing; deadline?.invalidate(); socket?.stop()
         try? sink?.close(); sink = nil; transfer = nil
         onFailure?(message)

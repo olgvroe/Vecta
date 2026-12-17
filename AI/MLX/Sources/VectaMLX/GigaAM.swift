@@ -123,14 +123,23 @@ final class GigaAMModel {
         }
         // Activations stay float32 like the upstream CPU path; upcast once.
         var converted: [String: MLXArray] = [:]
-        for (key, value) in loaded { converted[key] = value.asType(.float32) }
+        converted.reserveCapacity(loaded.count)
+        let keys = Array(loaded.keys)
+        for key in keys {
+            if let value = loaded.removeValue(forKey: key) {
+                let cast = value.asType(.float32)
+                eval(cast)
+                converted[key] = cast
+            }
+        }
         configuration = c
         melFilterbank = filterbank.asType(.float32)
+        eval(melFilterbank)
         window = analysisWindow
         weights = converted
         if c.headType == "rnnt" { rnnt = try RNNTDecoder(weights: converted, configuration: c) } else { rnnt = nil }
         try validateEncoderWeights()
-        eval(Array(weights.values) + [melFilterbank])
+        Memory.clearCache()
     }
 
     private func weight(_ key: String) throws -> MLXArray {

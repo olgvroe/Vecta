@@ -10,6 +10,7 @@ struct NativeRecordingDetail: View {
     @AppStorage("vecta.summaryRecipe") private var recipeID = ""
     @State private var showingGeneration = false
     @State private var confirmingRetranscription = false
+    @State private var confirmingTranscriptOnlyRetranscription = false
     @State private var selectingUtterances=false
     @State private var selectedUtterances=Set<Int>()
     @State private var utteranceScope:NativeTranscriptSelectionScope<NativeRecordingIdentity>?
@@ -20,8 +21,9 @@ struct NativeRecordingDetail: View {
     @State private var wordSegment:AISpeechSegment?
     private struct PendingModelInstallation {
         let recording: NativeRecordingIdentity
-        let recipe: NativeSummaryRecipe
+        let recipe: NativeSummaryRecipe?
         let reuseTranscript: Bool
+        let transcribeOnly: Bool
         let model: AISummaryModelID
         let models: [LocalModelDefinition]
         var confirmationMessage: String {
@@ -37,7 +39,7 @@ struct NativeRecordingDetail: View {
             Button(action: back) { Label(VL.text("Все записи"), systemImage: "chevron.left") }.buttonStyle(.plain).font(.system(size: 12)).foregroundColor(Ink.secondary)
             if let item = model.selection {
                 HStack(alignment: .top) {
-                    VStack(alignment:.leading,spacing:4) { Text(item.title).font(.system(size:20,weight:.semibold)).lineLimit(2); Text(item.createdAt.vectaFormatted(date:.abbreviated,time:.shortened)+" · "+clock(max(item.duration,model.duration))).font(.system(size:11)).foregroundColor(Ink.secondary) }.frame(maxWidth:.infinity,alignment:.leading)
+                    VStack(alignment:.leading,spacing:4) { Text(item.usesDefaultTitle ? VL.text("Запись · ") + timeRange(from:item.createdAt,duration:max(item.duration,model.duration)) : item.title).font(.system(size:20,weight:.semibold)).lineLimit(2); Text((item.usesDefaultTitle ? "" : timeRange(from:item.createdAt,duration:max(item.duration,model.duration))+" · ")+clock(max(item.duration,model.duration))).font(.system(size:11)).foregroundColor(Ink.secondary) }.frame(maxWidth:.infinity,alignment:.leading)
                     Button { showingInformation=true } label: { Image(systemName:"info.circle") }.buttonStyle(QuietButton()).help(VL.text("Информация о записи")).accessibilityLabel(VL.text("Информация о записи"))
                     Button {showingExport=true} label:{Image(systemName:"square.and.arrow.up")}.buttonStyle(QuietButton()).help(VL.text("Экспорт…")).accessibilityLabel(VL.text("Экспорт записи"))
                 }
@@ -90,8 +92,12 @@ struct NativeRecordingDetail: View {
                 Button(VL.text("Скачать и обработать")) {
                     guard let pending = pendingModelInstallation, model.selected == pending.recording else { pendingModelInstallation = nil; return }
                     pendingModelInstallation = nil
-                    model.localAI?.selectSummaryModel(pending.model)
-                    model.analyze(format:pending.recipe.format,reuseTranscript:pending.reuseTranscript,template:pending.recipe.template,installMissingModels:true)
+                    if pending.transcribeOnly {
+                        model.transcribeOnly(installMissingModels: true)
+                    } else if let recipe = pending.recipe {
+                        model.localAI?.selectSummaryModel(pending.model)
+                        model.analyze(format:recipe.format,reuseTranscript:pending.reuseTranscript,template:recipe.template,installMissingModels:true)
+                    }
                 }
                 Button(VL.text("Отмена"),role:.cancel) { pendingModelInstallation = nil }
             } message: {
@@ -103,7 +109,13 @@ struct NativeRecordingDetail: View {
                 Button(VL.text("Перерасшифровать")) {startSummary(reuseTranscript:false)}
                 Button(VL.text("Отмена"),role:.cancel) {}
             } message: {
-                Text(VL.text("WhisperKit и SpeakerKit заново обработают аудио, затем будет создано новое саммари. Это займёт время. Предыдущие версии и исходная запись сохранятся."))
+                Text(VL.text("Выбранная модель распознавания и SpeakerKit заново обработают аудио, затем будет создано новое саммари. Это займёт время. Предыдущие версии и исходная запись сохранятся."))
+            }
+            .confirmationDialog(VL.text("Перерасшифровать запись?"),isPresented:$confirmingTranscriptOnlyRetranscription) {
+                Button(VL.text("Перерасшифровать")) {startTranscriptionOnly()}
+                Button(VL.text("Отмена"),role:.cancel) {}
+            } message: {
+                Text(VL.text("Выбранная модель распознавания и SpeakerKit заново обработают аудио без создания саммари. Предыдущие версии и исходная запись сохранятся."))
             }
             .onChange(of:model.exportRequested) { _ in consumeExportRequest() }
             .onChange(of:transcriptScope) { _ in resetUtteranceSelection() }
@@ -166,13 +178,17 @@ struct NativeRecordingDetail: View {
             if model.analysisBusy {
                 Button(VL.text("Отменить"),action:model.cancelAnalysis).buttonStyle(QuietButton())
             } else if model.analysis?.summary == nil {
+                let hasTranscript = NativeSummarySelection.transcriptSource(model.analyses) != nil
                 Text(VL.text("Главные темы, решения и договорённости из этой записи.")).font(.system(size:13)).foregroundColor(Ink.secondary)
-                HStack(spacing:12) {
-                    Button(VL.text("Создать саммари")) {startSummary()}.buttonStyle(QuietButton(primary:true)).disabled(!canStartSummary)
+                HStack(spacing:10) {
+                    Button(hasTranscript ? VL.text("Создать саммари") : VL.text("Расшифровать и создать саммари")) {startSummary()}.buttonStyle(QuietButton(primary:true)).disabled(!canStartSummary)
+                    if !hasTranscript {
+                        Button(VL.text("Расшифровать запись")) {startTranscriptionOnly()}.buttonStyle(QuietButton()).disabled(!canStartTranscription)
+                    }
                     Button(VL.text("Настроить…")) {showingGeneration=true}.buttonStyle(QuietButton()).disabled(model.visualRetryBusy)
                 }
                 Text((selectedRecipe?.title ?? VL.text("Стандартное"))+" · "+(model.localAI?.summaryModel.title ?? VL.text("Быстрая"))).font(.system(size:11)).foregroundColor(Ink.muted)
-                if NativeSummarySelection.transcriptSource(model.analyses) != nil {
+                if hasTranscript {
                     Text(VL.text("На основе сохранённой расшифровки")).font(.system(size:11)).foregroundColor(Ink.muted)
                 } else {Text(VL.text("Сначала распознаем речь и собеседников.")).font(.system(size:11)).foregroundColor(Ink.muted)}
             } else {
@@ -216,16 +232,24 @@ struct NativeRecordingDetail: View {
         return nil
     }
     private var canStartSummary:Bool {selectedRecipe != nil && model.localAI?.supported == true && (model.localAI?.summaryModel.compatible() ?? false) && !model.analysisBusy && !model.visualRetryBusy}
+    private var canStartTranscription:Bool {model.localAI?.supported == true && !model.analysisBusy && !model.visualRetryBusy}
     private func startSummary(reuseTranscript:Bool=true) {
         guard let recipe=selectedRecipe else{return}
         requestAnalysis(recipe:recipe,reuseTranscript:reuseTranscript)
+    }
+    private func startTranscriptionOnly() {
+        guard let host=model.localAI,let recording=model.selected else {return}
+        let ids=host.speechEngine.modelIDs(diarization:true).filter {host.statuses[$0]?.state != .installed && !host.isModelBusy($0)}
+        if !ids.isEmpty {
+            pendingModelInstallation=PendingModelInstallation(recording:recording,recipe:nil,reuseTranscript:false,transcribeOnly:true,model:host.summaryModel,models:host.registry.models.filter {ids.contains($0.id)})
+        } else { model.transcribeOnly() }
     }
     private func requestAnalysis(recipe:NativeSummaryRecipe,reuseTranscript:Bool) {
         guard let host=model.localAI,let recording=model.selected else {return}
         let source=reuseTranscript && NativeSummarySelection.transcriptSource(model.analyses) != nil
         let ids=host.modelsNeeded(reuseTranscript:source).filter {host.statuses[$0]?.state != .installed && !host.isModelBusy($0)}
         if !ids.isEmpty {
-            pendingModelInstallation=PendingModelInstallation(recording:recording,recipe:recipe,reuseTranscript:reuseTranscript,model:host.summaryModel,models:host.registry.models.filter {ids.contains($0.id)})
+            pendingModelInstallation=PendingModelInstallation(recording:recording,recipe:recipe,reuseTranscript:reuseTranscript,transcribeOnly:false,model:host.summaryModel,models:host.registry.models.filter {ids.contains($0.id)})
         } else {model.analyze(format:recipe.format,reuseTranscript:reuseTranscript,template:recipe.template)}
     }
     private var summary: some View {
@@ -280,18 +304,35 @@ struct NativeRecordingDetail: View {
                         Text(unmatched).textSelection(.enabled).lineSpacing(4)
                     }
                 }
-                Button(VL.text("Скопировать расшифровку")) { model.copyAnalysis(transcript: true) }.buttonStyle(QuietButton())
+                HStack(spacing: 10) {
+                    Button(VL.text("Скопировать расшифровку")) { model.copyAnalysis(transcript: true) }.buttonStyle(QuietButton())
+                    if model.selection?.audioURL != nil {
+                        Button(VL.text("Перерасшифровать")) { confirmingTranscriptOnlyRetranscription = true }
+                            .buttonStyle(QuietButton())
+                            .disabled(!canStartTranscription)
+                    }
+                }
             } else if let text=model.selection?.local?.transcript,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                 Text(VL.text("Без надёжных таймкодов")).font(.system(size:11,weight:.medium)).foregroundColor(Ink.secondary)
                 Text(text).textSelection(.enabled).lineSpacing(5)
-            } else { emptyResult(VL.text("Транскрипта пока нет"), VL.text("WhisperKit распознает речь локально, SpeakerKit определит собеседников; результат сохранится на Mac.")) }
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(VL.text("Транскрипта пока нет")).font(.system(size: 18, weight: .semibold))
+                    Text(VL.text("Локальная модель распознает речь, SpeakerKit определит собеседников; результат сохранится на Mac.")).foregroundColor(Ink.secondary).lineSpacing(4)
+                    if model.selection?.audioURL != nil && !model.analysisBusy {
+                        Button(VL.text("Расшифровать запись")) { startTranscriptionOnly() }
+                            .buttonStyle(QuietButton(primary: true))
+                            .disabled(!canStartTranscription)
+                    }
+                }.padding(22).frame(maxWidth: .infinity, alignment: .leading).background(Ink.surface).cornerRadius(9)
+            }
         }
     }
 
     private func information(_ item: NativeLibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(VL.text("Об аудиозаписи")).font(.system(size: 20, weight: .semibold))
-            info(VL.text("Дата"), item.createdAt.vectaFormatted(date: .long, time: .shortened))
+            info(VL.text("Дата"), timeRange(from: item.createdAt, duration: max(item.duration, model.duration), date: .long))
             info(VL.text("Длительность"), clock(max(item.duration, model.duration)))
             info(VL.text("Хранение"), item.audioURL == nil ? VL.text("На диктофоне") : VL.text("На этом Mac"))
             if let result = model.analysis {

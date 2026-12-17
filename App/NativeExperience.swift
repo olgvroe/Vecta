@@ -300,7 +300,7 @@ actor NativeConversationRefresh {
         if let start,let end {playExcerpt(start:start,end:end,segment:nil)}
     }
     var analysisBusy: Bool { requestingAnalysis || (pendingAnalysis.map { id in analyses.contains { $0.request.id == id } } ?? false) || analyses.contains { $0.stage.isActive } }
-    var busy: Bool { purgingRecording != nil || resettingDevice || transferring || connecting || syncing || fastTransferPhase != nil }
+    var busy: Bool { purgingRecording != nil || resettingDevice || transferring || connecting || syncing || pipelinedConversions > 0 || fastTransferPhase != nil }
 
     func updateTransferProgress() { transferProgress = transferMetrics?.snapshot(at: ProcessInfo.processInfo.systemUptime) }
     func clearTransferProgress() { transferTimer?.invalidate(); transferTimer = nil; transferMetrics = nil; transferProgress = nil }
@@ -342,6 +342,32 @@ actor NativeConversationRefresh {
             await refreshConversation()
         } catch is CancellationError {} catch {
             if libraryGeneration==generation,self.library===library,pendingAnalysis != nil,analysisMessage != error.localizedDescription {analysisMessage=error.localizedDescription}
+        }
+    }
+
+    func transcribeOnly(installMissingModels: Bool = false) {
+        guard purgingRecording == nil, let id = selected, let library, let host = localAI, !analysisBusy else { return }
+        guard host.supported else {
+            analysisMessage = VL.text("Локальная обработка доступна с macOS 15."); return
+        }
+        let needed = host.speechEngine.modelIDs(diarization: true)
+        let missing = needed.filter { host.statuses[$0]?.state != .installed && !host.isModelBusy($0) }
+        guard missing.isEmpty || installMissingModels else {
+            analysisMessage = VL.text("Установите необходимые модели в настройках локального ИИ."); destination = .ai; return
+        }
+        if installMissingModels { for modelID in missing { host.install(modelID) } }
+        let settings = automaticPostSyncSettings(includeSummary: false)
+        let scope = NativeLibraryOperationScope(library: library, host: host, generation: libraryGeneration)
+        requestingAnalysis = true
+        analysisMessage = needed.contains(where: host.isModelBusy) ? VL.text("Запрос сохранён. Обработка начнётся после установки необходимых моделей.") : nil
+        Task {
+            defer { if ownsLibraryOperation(scope, checkCancellation: false) { requestingAnalysis = false } }
+            do {
+                let request = try await library.requestLocalAI(for: id, format: .standard, transcriptRequestID: nil, summaryTemplate: nil, automaticSettings: settings)
+                guard ownsLibraryOperation(scope) else { library.cancelLocalAI(request); return }
+                pendingAnalysis = request
+                if selected == id { analysisID = request; await reloadAnalysis() }
+            } catch { if ownsLibraryOperation(scope) { analysisMessage = error.localizedDescription } }
         }
     }
 

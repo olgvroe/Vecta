@@ -168,7 +168,7 @@ def main():
     signing_notice = f"The app is {signature_label} signed, " + ('NOT notarized.' if verification['developerID'] else 'NOT Developer ID signed or notarized.')
     notes = f"""# Vecta {version} — build {metadata['CFBundleVersion']} developer preview
 
-Native macOS, Apple Silicon, macOS15+. Local WhisperKit/SpeakerKit and MLX Qwen4B/9B. Models are installed separately by explicit user action. Modern recorder first provisioning requires authorized PLAUD Partner credentials; cached reconnect is local.
+Native macOS, Apple Silicon, macOS15+. Local MLX GigaAM v3 / Parakeet TDT v3, SpeakerKit and MLX Qwen4B/9B. Models are installed separately by explicit user action. Modern recorder first provisioning requires authorized PLAUD Partner credentials; cached reconnect is local.
 
 {signing_notice} See INSTALL.md for Apple-supported installation and the release readiness report for verification limits. Hardware coverage is limited to the documented tested setup. Keep a backup before first launch/migration.
 

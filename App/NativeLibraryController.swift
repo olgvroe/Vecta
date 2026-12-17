@@ -21,6 +21,16 @@ struct NativeRemoteRecording: Equatable, Identifiable {
     var id: NativeRecordingIdentity { identity }
 }
 
+/// Start and end of a recording, e.g. "Oct 28, 2026 at 5:04 PM – 9:23 PM". The end repeats its date
+/// when the recording runs past midnight. Without a known duration only the start is shown.
+func timeRange(from start: Date, duration: Double, date: Date.FormatStyle.DateStyle = .abbreviated) -> String {
+    let first = start.vectaFormatted(date: date, time: .shortened)
+    guard duration.isFinite, duration >= 1 else { return first }
+    let end = start.addingTimeInterval(duration)
+    let last = Calendar.current.isDate(start, inSameDayAs: end) ? end.vectaFormatted(date: .omitted, time: .shortened) : end.vectaFormatted(date: date, time: .shortened)
+    return first + " – " + last
+}
+
 struct NativeLibraryItem: Identifiable {
     let identity: NativeRecordingIdentity
     let local: VectaRecording?
@@ -34,6 +44,12 @@ struct NativeLibraryItem: Identifiable {
     }
     var createdAt: Date { local?.createdAt ?? Date(timeIntervalSince1970: TimeInterval(identity.sessionID)) }
     var duration: TimeInterval { local?.duration ?? remote?.duration ?? 0 }
+    /// True while the recording has no name of its own (not renamed, imported or titled by the AI).
+    var usesDefaultTitle: Bool { local.map { $0.generatedTitle == nil && $0.importedTitle == nil } ?? true }
+    /// What the screens show as the heading: an unnamed recording says when it started and ended.
+    var displayTitle: String {
+        usesDefaultTitle ? VL.text("Запись · ") + timeRange(from: createdAt, duration: duration) : title
+    }
 }
 
 struct NativeDeletedRecording: Codable, Identifiable {

@@ -60,13 +60,13 @@ def capture_link_identity(build,codec,before,command,configuration):
     return value
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('output',type=Path);parser.add_argument('--frontend-only',action='store_true',help='Development app without inference workers; never a release.');parser.add_argument('--development',action='store_true',help='Include executable regression/UI fixture harnesses.');parser.add_argument('--version',default='0.1.0');parser.add_argument('--build',default='1');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('output',type=Path);parser.add_argument('--frontend-only',action='store_true',help='Development app without inference workers; never a release.');parser.add_argument('--reuse-workers',action='store_true',help='Reuse already-built local workers recorded in .build/worker-build.json.');parser.add_argument('--development',action='store_true',help='Include executable regression/UI fixture harnesses.');parser.add_argument('--version',default='0.1.0');parser.add_argument('--build',default='1');args=parser.parse_args()
     out=args.output.resolve()
     if out.exists(): raise SystemExit('Use a new output directory; existing artifacts are preserved.')
     out.mkdir(parents=True);app=out/'Vecta.app';mac=app/'Contents/MacOS';res=app/'Contents/Resources';mac.mkdir(parents=True);res.mkdir(parents=True)
     snapshot=source_snapshot()
     (out/'source-manifest.json').write_text(json.dumps(snapshot,indent=2)+'\n')
-    if not args.frontend_only: run('python3','-I',ROOT/'Tools/build-workers.py')
+    if not args.frontend_only and not args.reuse_workers: run('python3','-I',ROOT/'Tools/build-workers.py')
     module=out/'modules';codec=modules(module)
     sources=[ROOT/p for p in json.loads((ROOT/'Tools/app-sources.json').read_text())]
     if args.development: sources.extend([ROOT/'Tests/VectaAppChecks.swift',ROOT/'Tests/NativeVisualCompositionChecks.swift',ROOT/'Tests/NativeExportChecks.swift'])
@@ -87,7 +87,7 @@ def main():
         (res/'DEVELOPMENT-ONLY.txt').write_text('Inference workers are omitted. This is not a release package.\n')
     shutil.copy2(ROOT/'NOTICE',res/'NOTICE')
     shutil.copy2(ROOT/'LICENSE',res/'LICENSE')
-    for name in ('Localization','en.lproj','ru.lproj'):
+    for name in ('Localization','en.lproj','ru.lproj','AgentSkill'):
         shutil.copytree(ROOT/'App/Resources'/name,res/name)
     run('xcrun','strip','-S',mac/'Vecta')
     if (b'/' + b'Users/') in (mac/'Vecta').read_bytes(): raise SystemExit('Application contains personal absolute paths; do not distribute this package.')

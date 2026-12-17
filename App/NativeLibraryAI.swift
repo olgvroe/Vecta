@@ -8,6 +8,11 @@ import SwiftUI
     }
     var hasLibraryQuestion:Bool {!librarySearchSession.submittedQuestion.isEmpty}
     func refreshLibraryIndex() {
+        guard libraryIndexingEnabled else {
+            libraryIndexTask?.cancel(); libraryIndexTask = nil
+            libraryIndexMessage = ""; libraryAssetsMissing = false
+            return
+        }
         guard purgingRecording == nil, let host=localAI,let library else {return}
         libraryIndexTask?.cancel();let token=UUID();libraryIndexGeneration=token
         let items=library.items.compactMap {item -> AILibraryCatalogItem? in
@@ -48,6 +53,7 @@ import SwiftUI
         libraryQuestionTask?.cancel();libraryQuestionTask=nil;searchFocusSignal=UUID()
     }
     func askLibraryQuestion() {
+        guard libraryIndexingEnabled else { return }
         objectWillChange.send()
         let question=search.trimmingCharacters(in:.whitespacesAndNewlines)
         guard purgingRecording == nil, !question.isEmpty,question.count<=2000,let library,let host=localAI else {return}

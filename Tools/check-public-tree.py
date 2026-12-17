@@ -53,7 +53,7 @@ TEXT_SUFFIXES = {'.swift', '.py', '.sh', '.json', '.yml', '.md', '.txt',
 
 PUBLIC_SCREENSHOTS = {
     'docs/assets/screenshots/' + name + '.png'
-    for name in ('transcript', 'speakers', 'visual-summary', 'pdf-export', 'automation', 'library')
+    for name in ('transcript', 'speakers', 'visual-summary', 'pdf-export', 'automation', 'library', 'claude-code')
 }
 PUBLIC_PDF = 'docs/assets/sample-report.pdf'
 

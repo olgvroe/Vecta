@@ -123,6 +123,7 @@ import AVFoundation
     private var process: Process?
     private var speechRuntime: LocalAISpeechWorker?
     private var speechRuntimeClosing: Task<Void, Never>?
+    private var speechIdleTask: Task<Void, Never>?
     private var speechWarmup: Task<Void, Never>?
     private var speechWarmupID: UUID?
     private var speechWarmupFailures = 0
@@ -179,7 +180,9 @@ import AVFoundation
         manager = try LocalModelManager(registry: registry, root: modelsRoot, makeDownloader: makeDownloader)
         if let data=try? Data(contentsOf:measurementsURL),data.count<1000000 {measurements=(try? JSONDecoder().decode([AIStageMeasurement].self,from:data)) ?? []}
         provider = .local; summaryModel = try store.summaryModel(); automaticSettings = try store.automaticAISettings()
-        speechEngine = (try? store.speechEngine()) ?? .whisper
+        let storedEngine = (try? store.speechEngine()) ?? .whisper
+        let hasParakeet = registry.models.contains(where: { $0.id == "parakeet" })
+        speechEngine = (hasParakeet && storedEngine == .whisper) ? .parakeet : storedEngine
         if !summaryModel.isProductionModel { message=AIProcessingError.retiredModel.localizedDescription }
         automaticSettings.model=summaryModel
         for model in registry.models { statuses[model.id] = LocalModelStatus(modelID: model.id, state: .verifying, received: 0, total: model.size, error: nil) }
@@ -235,7 +238,7 @@ import AVFoundation
         catch { message = VL.text("Не удалось сохранить выбранную модель.") }
         if activeRequest==nil {Task{await closeLibraryRuntime()}}
     }
-    /// Changes only future jobs. Choosing GigaAM releases the warm Whisper process.
+    /// Changes only future jobs. Choosing an MLX engine releases any warm legacy Whisper process.
     func selectSpeechEngine(_ value: AISpeechEngineID) {
         guard value != speechEngine else { return }
         do { try store.setSpeechEngine(value); speechEngine = value; message = nil }
@@ -243,7 +246,7 @@ import AVFoundation
         queueDirty = true
         Task { [weak self] in
             guard let self else { return }
-            if value == .gigaam {
+            if value.isMLX {
                 await self.cancelSpeechWarmup()
                 if self.activeRequest == nil { await self.closeSpeechRuntime() }
             } else {
@@ -374,7 +377,9 @@ import AVFoundation
         for id in LocalModelManager.speechIDs where statuses[id]?.state != .installed { install(id) }
     }
     func installAll() {
-        for model in registry.models where statuses[model.id]?.state != .installed { install(model.id) }
+        let hasParakeet = registry.models.contains(where: { $0.id == "parakeet" })
+        let activeModels = hasParakeet ? registry.models.filter { !["whisper", "tokenizer"].contains($0.id) } : registry.models
+        for model in activeModels where statuses[model.id]?.state != .installed { install(model.id) }
     }
     func cancelSpeechDownload() { for id in LocalModelManager.speechIDs { cancelDownload(id) } }
     func removeSpeech() {
@@ -517,9 +522,16 @@ import AVFoundation
                     try await Task.detached { try LocalModelIntegrity.verify(file, at: audio) }.value
                     if request.selectedSpeechEngine == .gigaam {
                         // MLX recognizes words into the shared speech checkpoint; the Speech
-                        // worker then runs the same diarization/attribution as for Whisper.
-                        try await recognizeWithGigaAM(request: request, audio: audio, duration: audioDuration,
+                        // worker then runs SpeakerKit diarization and word attribution.
+                        try await recognizeWithMLXSpeech(flag: "--gigaam-speech", mode: "gigaam_speech",
+                            request: request, audio: audio, duration: audioDuration,
                             model: speechModels["gigaam"]!, output: store.resultURL(request.id))
+                        _ = try await execute(resources.appendingPathComponent("LocalAI/VectaSpeech"),
+                            arguments: [store.requestURL(request.id).path, audio.path, "", speechModels["speaker"]?.path ?? "", "", store.resultURL(request.id).path])
+                    } else if request.selectedSpeechEngine == .parakeet {
+                        try await recognizeWithMLXSpeech(flag: "--parakeet-speech", mode: "parakeet_speech",
+                            request: request, audio: audio, duration: audioDuration,
+                            model: speechModels["parakeet"]!, output: store.resultURL(request.id))
                         _ = try await execute(resources.appendingPathComponent("LocalAI/VectaSpeech"),
                             arguments: [store.requestURL(request.id).path, audio.path, "", speechModels["speaker"]?.path ?? "", "", store.resultURL(request.id).path])
                     } else if fastTranscriptionEnabled {
@@ -760,6 +772,7 @@ import AVFoundation
         stopped = true; timer?.invalidate();queueWatcher?.cancel();queueWatcher=nil
         for download in downloads.values { download.cancel() }
         operation?.cancel(); if process?.isRunning == true { process?.terminate() }
+        speechIdleTask?.cancel(); speechIdleTask = nil
         speechWarmup?.cancel(); speechRuntime?.terminate()
         libraryIdleTask?.cancel(); libraryRuntime?.terminate()
         Task {
@@ -772,22 +785,19 @@ import AVFoundation
 
 @MainActor extension LocalAIHost {
     private func prewarmSpeechIfEligible() async {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              ProcessInfo.processInfo.environment["VECTA_VERIFICATION_PREFERENCES"] == nil,
-              !CommandLine.arguments.contains(where: { $0.hasPrefix("--verify-") }),
-              startupComplete, speechWarmupFailures < 2, fastTranscriptionEnabled, speechEngine == .whisper, !stopped, activeRequest == nil, operation == nil,
-              libraryWaitingCount == 0, speechRuntime == nil, speechRuntimeClosing == nil,
-              speechWarmup == nil,
-              statuses["whisper"]?.state == .installed,
-              statuses["tokenizer"]?.state == .installed else { return }
-        let identity = UUID()
-        let warmup = Task { [weak self] in
-            guard let self else { return }
-            await self.warmSpeechRuntime()
+        // On-demand fast transcription: never preload ~700 MB at idle launch.
+        // When Whisper is used with fast transcription enabled, the worker stays
+        // warm across back-to-back recordings and auto-unloads to 0 MB after 3 min idle.
+        return
+    }
+
+    private func scheduleSpeechIdleUnload() {
+        speechIdleTask?.cancel()
+        speechIdleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 180_000_000_000) } catch { return }
+            guard let self, !self.speechRequestActive, self.activeRequest == nil, !self.stopped else { return }
+            await self.closeSpeechRuntime()
         }
-        speechWarmupID = identity; speechWarmup = warmup
-        await warmup.value
-        if speechWarmupID == identity { speechWarmup = nil; speechWarmupID = nil }
     }
 
     private func warmSpeechRuntime() async {
@@ -814,12 +824,11 @@ import AVFoundation
             process = runtime.process
             try await runtime.warm(whisper: whisper, tokenizer: tokenizer, remainingWindows: 4)
             try Task.checkCancellation()
-            try await runtime.warm(whisper: whisper, tokenizer: tokenizer, remainingWindows: 1)
-            try Task.checkCancellation()
             speechWarmupFailures = 0
             if process === runtime.process { process = nil }
             for id in modelIDs { await manager.release(id) }
             resourceManager.release()
+            scheduleSpeechIdleUnload()
         } catch {
             if !(error is CancellationError), !Task.isCancelled { speechWarmupFailures += 1 }
             worker?.terminate()
@@ -843,6 +852,7 @@ import AVFoundation
     }
 
     private func closeSpeechRuntime() async {
+        speechIdleTask?.cancel(); speechIdleTask = nil
         if speechRequestActive {
             closeSpeechAfterActive = true
             return
@@ -864,9 +874,9 @@ import AVFoundation
         closeSpeechAfterActive = false
     }
 
-    /// GigaAM v3 runs in the MLX worker (Metal resources are bundled there). It
-    /// writes the resumable speech checkpoint; finished windows arrive as events.
-    private func recognizeWithGigaAM(request: AIProcessingRequest, audio: URL, duration: Double, model: URL, output: URL) async throws {
+    /// GigaAM v3 and Parakeet TDT v3 run in the MLX worker (Metal resources are bundled there).
+    /// They write the resumable speech checkpoint; finished windows arrive as events.
+    private func recognizeWithMLXSpeech(flag: String, mode: String, request: AIProcessingRequest, audio: URL, duration: Double, model: URL, output: URL) async throws {
         await cancelSpeechWarmup()
         await closeSpeechRuntime()
         var state = (try? store.result(request.id)) ?? AIProcessingResult(version: 1, request: request, stage: .queued,
@@ -875,19 +885,20 @@ import AVFoundation
         state.stage = .recognizing; state.duration = duration; state.error = nil; state.updatedAt = Date()
         state.recognitionProgress = nil
         observeProgress(state); try persistResult(state)
-        var input: [String: Any] = ["mode": "gigaam_speech", "audio": audio.path,
+        var input: [String: Any] = ["mode": mode, "audio": audio.path,
             "checkpoint": request.speechCheckpointURL(for: output).path, "digest": request.audioSHA256,
             "checkpoint_version": request.speechCheckpointVersion, "decoding_policy": request.speechDecodingPolicy,
             "chunk_seconds": request.speechWindowSeconds.chunk, "overlap_seconds": request.speechWindowSeconds.overlap]
         if let language = request.outputLanguage { input["output_language"] = language }
         let data = try JSONSerialization.data(withJSONObject: input, options: .sortedKeys)
-        _ = try await execute(resources.appendingPathComponent("LocalAI/VectaMLX"), arguments: ["--gigaam-speech", model.path], input: data)
+        _ = try await execute(resources.appendingPathComponent("LocalAI/VectaMLX"), arguments: [flag, model.path], input: data)
         try Task.checkCancellation()
     }
 
     private func recognizeWithPersistentSpeech(request: AIProcessingRequest, audio: URL,
                                                whisper: URL, speaker: URL?, tokenizer: URL,
                                                output: URL) async throws {
+        speechIdleTask?.cancel(); speechIdleTask = nil
         if let closing = speechRuntimeClosing { await closing.value }
         let worker: LocalAISpeechWorker
         if let existing = speechRuntime, existing.process.isRunning {
@@ -941,6 +952,8 @@ import AVFoundation
         try? FileManager.default.removeItem(at: eventURL)
         if closeSpeechAfterActive || !fastTranscriptionEnabled || stopped {
             await closeSpeechRuntime()
+        } else {
+            scheduleSpeechIdleUnload()
         }
     }
 
