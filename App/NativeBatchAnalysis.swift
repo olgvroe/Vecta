@@ -119,7 +119,11 @@ extension NativeAnalysisQueue.Job {
                     batchActiveRequest = requestID
                     batchProgress = result.recognitionProgress
                     batchTitle = library.items.first(where: { $0.identity == job.identity })?.title
-                    batchMessage = result.stage.title + VL.text(" · осталось записей: \(queue.jobs.count)")
+                    if result.stage == .queued, let waitNote = host.message, !waitNote.isEmpty {
+                        batchMessage = waitNote
+                    } else {
+                        batchMessage = result.stage.title + VL.text(" · осталось записей: \(queue.jobs.count)")
+                    }
                     return
                 }
                 batchActiveRequest = nil; batchProgress = nil; batchTitle = nil

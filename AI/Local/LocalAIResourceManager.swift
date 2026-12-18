@@ -15,15 +15,36 @@ import Darwin
             guard let source else { return }
             let event = source.data
             Task { @MainActor in
-                self?.pressure = event
-                if event.contains(.critical) { self?.onCritical?() }
+                guard let self else { return }
+                // DispatchSource coalesces transitions into a bitmask; refresh from the kernel
+                // when available so a stale warning bit cannot wedge the queue after returning to normal.
+                if let level = Self.kernelPressureLevel() {
+                    self.pressure = Self.event(for: level)
+                } else if event.contains(.critical) {
+                    self.pressure = .critical
+                } else if event.contains(.normal) {
+                    self.pressure = .normal
+                } else if event.contains(.warning) {
+                    self.pressure = .warning
+                }
+                if event.contains(.critical) || self.pressure == .critical { self.onCritical?() }
             }
         }
         source.resume()
     }
-    /// Reclaimable pages are an estimate, interpreted together with pressure,
-    /// compression and thermal state rather than treating free RAM as a verdict.
-    var constrainedHeadroom: Bool {
+    /// Live macOS VM pressure level: 1 = normal, 2 = warning (yellow), 4 = critical (red).
+    private static func kernelPressureLevel() -> Int32? {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
+        return level
+    }
+    private static func event(for level: Int32) -> DispatchSource.MemoryPressureEvent {
+        if level >= 4 { return .critical }
+        if level >= 2 { return .warning }
+        return .normal
+    }
+    private func memoryHeadroom() -> (reclaimable: UInt64, compressed: UInt64)? {
         var statistics = vm_statistics64_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let status = withUnsafeMutablePointer(to:&statistics) { pointer in
@@ -31,16 +52,29 @@ import Darwin
                 host_statistics64(mach_host_self(),HOST_VM_INFO64,$0,&count)
             }
         }
-        guard status == KERN_SUCCESS else { return false }
+        guard status == KERN_SUCCESS else { return nil }
         var pageSize: vm_size_t = 0
-        guard host_page_size(mach_host_self(),&pageSize) == KERN_SUCCESS else { return false }
+        guard host_page_size(mach_host_self(),&pageSize) == KERN_SUCCESS else { return nil }
         let reclaimable = (UInt64(statistics.free_count) + UInt64(statistics.inactive_count) + UInt64(statistics.purgeable_count)) * UInt64(pageSize)
         let compressed = UInt64(statistics.compressor_page_count) * UInt64(pageSize)
-        return reclaimable < 256 * 1024 * 1024 && compressed > ProcessInfo.processInfo.physicalMemory / 4
+        return (reclaimable, compressed)
+    }
+    /// Reclaimable pages are an estimate, interpreted together with pressure,
+    /// compression and thermal state rather than treating free RAM as a verdict.
+    var constrainedHeadroom: Bool {
+        guard let headroom = memoryHeadroom() else { return false }
+        return headroom.reclaimable < 256 * 1024 * 1024 && headroom.compressed > ProcessInfo.processInfo.physicalMemory / 4
     }
     var waitingReason: String? {
-        if pressure.contains(.critical) { return VL.text("Недостаточно ресурсов: критическое давление памяти. Готовые фрагменты сохранены.") }
-        if pressure.contains(.warning) { return VL.text("Очередь ожидает снижения давления памяти.") }
+        let current = Self.kernelPressureLevel().map(Self.event(for:)) ?? pressure
+        if current.contains(.critical) { return VL.text("Недостаточно ресурсов: критическое давление памяти. Готовые фрагменты сохранены.") }
+        // Yellow (.warning) pressure is routine on macOS during normal multitasking even with gigabytes
+        // of reclaimable RAM; only pause the queue when reclaimable headroom is actually tight (< 1 GB).
+        if current.contains(.warning) {
+            if let headroom = memoryHeadroom(), headroom.reclaimable < 1024 * 1024 * 1024 {
+                return VL.text("Очередь ожидает снижения давления памяти.")
+            }
+        }
         if constrainedHeadroom { return VL.text("Очередь ожидает освобождения памяти: низкий запас и высокая компрессия.") }
         if ProcessInfo.processInfo.thermalState == .critical { return VL.text("Очередь ожидает снижения температуры Mac.") }
         if ProcessInfo.processInfo.physicalMemory < 8 * 1024 * 1024 * 1024 { return VL.text("Недостаточно памяти для установленной локальной модели.") }

@@ -457,7 +457,7 @@ import AVFoundation
             }
             if events.2,activeRequest==active {process?.terminate();operation?.cancel();return}
             guard operation==nil,activeRequest==nil,libraryWaitingCount==0,libraryRuntimeClosing==nil,!queuePaused else{return}
-            if let reason=resourceManager.waitingReason {if message != reason{message=reason};return}
+            if let reason=resourceManager.waitingReason {if message != reason{message=reason};queueDirty=true;return}
             let now=ProcessInfo.processInfo.systemUptime
             guard queueDirty || now-lastQueueScan>=30 else{return}
             queueDirty=false;lastQueueScan=now

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.3 — 2026-12-18
+
+### Fixes
+
+- **Prevented false transcription queue stalls under routine macOS Yellow memory pressure:** `LocalAIResourceManager` now reads the live kernel VM pressure level (`kern.memorystatus_vm_pressure_level`) instead of relying on coalesced `DispatchSourceMemoryPressure` bitmasks, and only pauses the queue under `.warning` (Yellow) pressure when reclaimable RAM is genuinely tight (`< 1 GB`). Critical (Red) pressure, constrained headroom, and thermal limits remain strictly enforced.
+- **Instant queue recovery & clearer status:** `LocalAIHost` now marks the queue dirty whenever paused by resource pressure so transcription resumes immediately once pressure clears instead of waiting up to 30 seconds, and the Library batch status bar displays the exact wait reason when a queued job is paused.
+
+## 1.0.2 — 2026-12-18
+
+### Highlights
+
+- **Video drag-and-drop & import (`.mp4`, `.mov`, `.m4v`):** Drop meeting or screen recordings directly onto Vecta or import them from disk; Vecta extracts the audio track locally via `AVAssetExportSession` and queues transcription automatically.
+- **Strictly raw-timeline Local Agent API (4 ms response time):** Removed local Qwen summaries from Agent API responses so agents always work from exact `[MM:SS]` speaker-attributed transcripts. Replaced O(S×W) speaker alignment with prefix-max binary search + off-MainActor alignment and pagination early-stop, cutting `/v1/recordings` latency from >30 s timeouts down to ~4 ms.
+- **Upgraded bundled Agent Skill & CLI (`vecta_api.py`):** Added `latest`, `--from MM:SS`, `--to MM:SS`, and `--speaker` filters, plus mandatory raw-timeline Decision Check rules citing confirmed agreements, raised-and-dropped ideas, and open items with exact timestamps.
+
+## 1.0.1 — 2026-12-17
+
+### Highlights
+
+- **Bundled Agent Skill Decision Check:** Updated `SKILL.md` so AI agents verify raw speaker-attributed timelines and cite both confirmed decisions and rejected ideas with `[MM:SS]` timestamps before acting on a meeting.
+
 ## 1.0.0 — 2026-12-17
 
 First full 1.0 release of Vecta for Apple Silicon Macs (macOS 15+).
