@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4 — 2026-12-18
+
+### Fixes
+
+- **Fixed AirPods / Bluetooth HFP microphone recording crash (`err -12651`):** `NativeSystemAudioSink` now normalizes captured audio tracks to 48 kHz (1–2 ch) before AAC encoding so 8/16/24 kHz mono Bluetooth headsets (such as AirPods HFP) and 96 kHz / multi-channel USB interfaces record reliably at 64, 128, and 192 kbps.
+- **Seamless mid-call audio device & format switching:** Putting AirPods in or taking them out mid-recording now rotates the track segment cleanly instead of aborting the recording, and duplicate/non-monotonic timestamps or zero-sample buffers are safely skipped.
+- **Clear auto-stop status & reduced main-thread overhead:** Reaching the configured recording time limit or low disk space now displays the exact reason in the Conferences view and menu bar popover, disk-space checks run every 30 s instead of every second, and empty staging folders from aborted starts are cleaned up automatically.
+
 ## 1.0.3 — 2026-12-18
 
 ### Fixes

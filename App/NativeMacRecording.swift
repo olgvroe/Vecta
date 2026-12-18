@@ -173,6 +173,12 @@ enum NativeMacRecordingPolicy {
 struct NativeCapturedTrack {
     let url: URL
     let start: CMTime
+    let source: Int
+    init(url: URL, start: CMTime, source: Int = 0) {
+        self.url = url
+        self.start = start
+        self.source = source
+    }
 }
 
 /// Serial sample queue owns the writers. Only audio outputs are registered;
@@ -188,8 +194,15 @@ final class NativeSystemAudioSink: NSObject, SCStreamOutput, SCStreamDelegate, A
         let input: AVAssetWriterInput
         let start: CMTime
         let url: URL
+        let source: Int
+        let sampleRate: Double
+        let channels: UInt32
+        let formatFlags: AudioFormatFlags
+        var lastPTS: CMTime
     }
     private var tracks: [Int: Track] = [:]
+    private var rotatedTracks: [Track] = []
+    private var segmentCounter = 0
     private var failure: Error?
     private var ending = false
     init(directory: URL, bitrate: Int = 128_000) { self.directory = directory; self.bitrate = bitrate }
@@ -202,19 +215,33 @@ final class NativeSystemAudioSink: NSObject, SCStreamOutput, SCStreamDelegate, A
     // Also used by the synthetic executable check; never opens a capture source.
     func append(_ buffer: CMSampleBuffer, source: Int) {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard !ending, failure == nil, CMSampleBufferIsValid(buffer), CMSampleBufferDataIsReady(buffer) else { return }
+        guard !ending, failure == nil, CMSampleBufferIsValid(buffer), CMSampleBufferDataIsReady(buffer),
+              CMSampleBufferGetNumSamples(buffer) > 0 else { return }
         do {
             guard let format = CMSampleBufferGetFormatDescription(buffer),
                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-                  (1...2).contains(asbd.mChannelsPerFrame), asbd.mSampleRate > 0 else { throw NativeMacRecordingError.encoding }
+                  asbd.mChannelsPerFrame >= 1, asbd.mSampleRate > 0, asbd.mSampleRate.isFinite else { throw NativeMacRecordingError.encoding }
             let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
             guard pts.isValid, pts.isNumeric else { throw NativeMacRecordingError.encoding }
+            if let existing = tracks[source] {
+                if existing.sampleRate != asbd.mSampleRate || existing.channels != asbd.mChannelsPerFrame || existing.formatFlags != asbd.mFormatFlags {
+                    if existing.writer.status == .writing { existing.input.markAsFinished() }
+                    rotatedTracks.append(existing)
+                    tracks.removeValue(forKey: source)
+                } else if CMTimeCompare(pts, existing.lastPTS) <= 0 {
+                    return
+                }
+            }
             if tracks[source] == nil {
-                let url = directory.appendingPathComponent("track-\(source).m4a")
+                segmentCounter += 1
+                let url = directory.appendingPathComponent("track-\(source)-\(segmentCounter).m4a")
                 let writer = try AVAssetWriter(outputURL: url, fileType: .m4a)
+                // Always normalize AAC encoding to 48 kHz (1-2 ch): Apple's AAC encoder rejects
+                // 128/192 kbps on 8/16/24 kHz mono Bluetooth HFP mics (-12651) and crashes at 96 kHz.
+                let outputChannels = min(max(Int(asbd.mChannelsPerFrame), 1), 2)
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: asbd.mSampleRate,
-                    AVNumberOfChannelsKey: Int(asbd.mChannelsPerFrame), AVEncoderBitRateKey: bitrate
+                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000.0,
+                    AVNumberOfChannelsKey: outputChannels, AVEncoderBitRateKey: bitrate
                 ], sourceFormatHint: format)
                 input.expectsMediaDataInRealTime = true
                 guard writer.canAdd(input) else { throw NativeMacRecordingError.encoding }
@@ -222,11 +249,15 @@ final class NativeSystemAudioSink: NSObject, SCStreamOutput, SCStreamDelegate, A
                 guard writer.startWriting() else { throw writer.error ?? NativeMacRecordingError.encoding }
                 writer.startSession(atSourceTime: pts)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-                tracks[source] = Track(writer: writer, input: input, start: pts, url: url)
+                tracks[source] = Track(writer: writer, input: input, start: pts, url: url, source: source,
+                                       sampleRate: asbd.mSampleRate, channels: asbd.mChannelsPerFrame,
+                                       formatFlags: asbd.mFormatFlags, lastPTS: CMTime.negativeInfinity)
             }
-            guard let track = tracks[source] else { throw NativeMacRecordingError.encoding }
+            guard var track = tracks[source] else { throw NativeMacRecordingError.encoding }
             guard track.input.isReadyForMoreMediaData else { return }
-            guard track.input.append(buffer) else { throw NativeMacRecordingError.encoding }
+            guard track.input.append(buffer) else { throw track.writer.error ?? NativeMacRecordingError.encoding }
+            track.lastPTS = pts
+            tracks[source] = track
         } catch { failure = error; onFailure?() }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) { onFailure?() }
@@ -234,9 +265,9 @@ final class NativeSystemAudioSink: NSObject, SCStreamOutput, SCStreamDelegate, A
         let values: [Track] = await withCheckedContinuation { continuation in
             queue.async {
                 self.ending = true
-                let values = Array(self.tracks.values)
-                values.filter { $0.writer.status == .writing }.forEach { $0.input.markAsFinished() }
-                continuation.resume(returning: values)
+                let active = Array(self.tracks.values)
+                active.filter { $0.writer.status == .writing }.forEach { $0.input.markAsFinished() }
+                continuation.resume(returning: self.rotatedTracks + active)
             }
         }
         for track in values {
@@ -245,7 +276,7 @@ final class NativeSystemAudioSink: NSObject, SCStreamOutput, SCStreamDelegate, A
         }
         if let failure { throw failure }
         guard !values.isEmpty else { throw NativeMacRecordingError.noAudio }
-        return values.map { .init(url: $0.url, start: $0.start) }
+        return values.map { .init(url: $0.url, start: $0.start, source: $0.source) }
     }
 }
 
@@ -253,6 +284,7 @@ enum NativeMacAudioMix {
     static func export(_ tracks: [NativeCapturedTrack], to output: URL) async throws {
         guard output.isFileURL, !FileManager.default.fileExists(atPath: output.path) else { throw NativeMacRecordingError.encoding }
         guard let origin = tracks.map(\.start).min(by: { CMTimeCompare($0, $1) < 0 }) else { throw NativeMacRecordingError.noAudio }
+        let distinctSources = Set(tracks.enumerated().map { $1.source > 0 ? $1.source : -($0 + 1) }).count
         let composition = AVMutableComposition()
         var parameters: [AVMutableAudioMixInputParameters] = []
         for source in tracks {
@@ -264,7 +296,7 @@ enum NativeMacAudioMix {
             let offset = CMTimeSubtract(source.start, origin)
             try target.insertTimeRange(range, of: audio, at: offset)
             let parameter = AVMutableAudioMixInputParameters(track: target)
-            parameter.setVolume(tracks.count > 1 ? 0.5 : 1, at: .zero)
+            parameter.setVolume(distinctSources > 1 ? 0.5 : 1, at: .zero)
             parameters.append(parameter)
         }
         guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else { throw NativeMacRecordingError.encoding }
@@ -362,23 +394,43 @@ enum NativeMacAudioMix {
                 } else { throw NativeMacRecordingError.unavailable }
                 guard !sourceFailed else { throw NativeMacRecordingError.encoding }
                 started = ProcessInfo.processInfo.systemUptime; phase = .recording
+                var lastSpaceCheck = started
                 let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in
                     guard let self, self.phase == .recording else { return }
-                    self.elapsed = ProcessInfo.processInfo.systemUptime - self.started
-                    if self.elapsed >= min(NativeMacRecordingPolicy.maximumDuration, Double(settings.maximumMinutes * 60)) - 2 || !NativeMacRecordingPolicy.hasSpace(root, starting: false) { await self.stop() }
+                    let uptime = ProcessInfo.processInfo.systemUptime
+                    self.elapsed = uptime - self.started
+                    let limit = min(NativeMacRecordingPolicy.maximumDuration, Double(settings.maximumMinutes * 60))
+                    if self.elapsed >= limit - 2 {
+                        await self.stop(reason: .timeLimit(minutes: settings.maximumMinutes))
+                        return
+                    }
+                    if uptime - lastSpaceCheck >= 30 {
+                        lastSpaceCheck = uptime
+                        if !NativeMacRecordingPolicy.hasSpace(root, starting: false) {
+                            await self.stop(reason: .lowStorage)
+                        }
+                    }
                 } }
                 self.timer = timer; RunLoop.main.add(timer, forMode: .common)
             } catch {
                 await microphone?.stop(); microphone = nil
                 try? await stream?.stopCapture(); stream = nil
                 if let sink { _ = try? await sink.finish() }; sink = nil
+                if let directory {
+                    let hasAudio = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]))?.contains {
+                        ($0.pathExtension.lowercased() == "m4a") && (((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 4096)
+                    } ?? false
+                    if !hasAudio { try? FileManager.default.removeItem(at: directory) }
+                }
+                self.directory = nil
                 message = error is CancellationError ? VL.text("Запись отменена") : error.localizedDescription
                 phase = .idle; self.publish = nil
             }
             startTask = nil
         }
     }
-    func stop() async {
+    enum StopReason { case manual, timeLimit(minutes: Int), lowStorage }
+    func stop(reason: StopReason = .manual) async {
         if let finishTask { await finishTask.value; return }
         if phase == .starting { startTask?.cancel(); await startTask?.value }
         guard phase == .recording else { return }
@@ -398,7 +450,14 @@ enum NativeMacAudioMix {
                 try await publish(output)
                 // Delete only this operation's staging after library publication.
                 try? FileManager.default.removeItem(at: directory)
-                message = sourceFailed ? VL.text("Запись прервалась. Полученное аудио сохранено на Mac.") : VL.text("Аудиозапись сохранена на Mac")
+                switch reason {
+                case .timeLimit(let minutes):
+                    message = VL.text("Запись остановлена по лимиту автоостановки (\(minutes) мин) и сохранена на Mac.")
+                case .lowStorage:
+                    message = VL.text("Запись остановлена из-за нехватки места и сохранена на Mac.")
+                case .manual:
+                    message = sourceFailed ? VL.text("Запись прервалась. Полученное аудио сохранено на Mac.") : VL.text("Аудиозапись сохранена на Mac")
+                }
             } catch {
                 message = error.localizedDescription + " " + VL.text("Исходные дорожки сохранены в папке несохранённых записей.")
             }

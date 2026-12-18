@@ -1,4 +1,4 @@
-# Vecta 1.0.3
+# Vecta 1.0.4
 
 **I accidentally invented Meat Proxy 2.0.**
 

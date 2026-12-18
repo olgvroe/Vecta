@@ -1015,6 +1015,8 @@
   "Не удалось сохранить аудио полностью. Исходные дорожки оставлены в папке несохранённых записей.": "Could not save all of the audio. Source tracks are retained in the unsaved recordings folder.",
   "Запись отменена": "Recording cancelled",
   "Запись прервалась. Полученное аудио сохранено на Mac.": "Recording was interrupted. Captured audio has been saved on this Mac.",
+  "Запись остановлена по лимиту автоостановки (%@ мин) и сохранена на Mac.": "Recording reached the %@ min time limit and was saved on this Mac.",
+  "Запись остановлена из-за нехватки места и сохранена на Mac.": "Recording stopped due to low disk space and was saved on this Mac.",
   "Исходные дорожки сохранены в папке несохранённых записей.": "Source tracks are retained in the unsaved recordings folder.",
   "Vecta — идёт запись звука": "Vecta — recording audio",
   "Vecta — запись звука с Mac": "Vecta — record Mac audio",
