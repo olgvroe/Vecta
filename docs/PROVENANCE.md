@@ -10,12 +10,15 @@ Serialized recording DTOs, some storage/export/format helpers and compatibility 
 
 Product authorship and third-party source licenses coexist. Removing a Git remote or starting a new history cannot remove the license obligations of retained code.
 
-## GigaAM v3 MLX runtime (23 October 2026)
+## GigaAM v3 & v4 MLX runtime (23 October 2026; updated for v4 Zapformer 31 December 2026)
 
 `AI/MLX/Sources/VectaMLX/GigaAM.swift` and `GigaAMSpeech.swift` were written for
-Vecta in Swift/MLX. They follow the architecture of the MIT-licensed reference
-implementation [salute-developers/GigaAM](https://github.com/salute-developers/GigaAM)
-and the weight layout of its MLX converter (`misteral/GigaAM`, `mlx_convert/`, MIT).
+Vecta in Swift/MLX. They support both Sber's GigaAM v4 Zapformer E2E RNN-T
+architecture (following [ai-sage/GigaAM-v4](https://huggingface.co/ai-sage/GigaAM-v4)
+and the MIT-licensed MLX port [aystream/gigaam-mlx](https://github.com/aystream/gigaam-mlx))
+and legacy GigaAM v3 Conformer checkpoints (following
+[salute-developers/GigaAM](https://github.com/salute-developers/GigaAM) and
+`misteral/GigaAM`, `mlx_convert/`, MIT).
 No Python or PyTorch source is shipped; no weights are bundled.
 
 ## Legacy inference retirement (14 October 2026)

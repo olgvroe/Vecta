@@ -79,7 +79,7 @@ import Foundation
         var giga=base;giga.outputLanguage="ru";giga.speechEngine = .gigaam
         let gigaDecoded=try JSONDecoder().decode(AIProcessingRequest.self,from:JSONEncoder().encode(giga))
         precondition(gigaDecoded==giga && gigaDecoded.selectedSpeechEngine == .gigaam);checks+=1
-        precondition(giga.speechWindowSeconds == (20,2) && giga.speechDecodingPolicy=="gigaam-v3-e2e-rnnt-v1");checks+=1
+        precondition(giga.speechWindowSeconds == (20,2) && giga.speechDecodingPolicy=="gigaam-v4-e2e-rnnt-v1");checks+=1
         var whisperRU=base;whisperRU.outputLanguage="ru"
         precondition(giga.speechCheckpointURL(for:output) != whisperRU.speechCheckpointURL(for:output) && !paths.contains(giga.speechCheckpointURL(for:output)));checks+=1
         precondition(!giga.acceptsSpeechCheckpoint(version:whisperRU.speechCheckpointVersion,outputLanguage:"ru",decodingPolicy:whisperRU.speechDecodingPolicy));checks+=1

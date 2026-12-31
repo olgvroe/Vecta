@@ -327,23 +327,29 @@
     },
     {
       "id": "gigaam",
-      "title": "GigaAM v3 · E2E RNN-T",
+      "title": "GigaAM v4 · E2E RNN-T",
       "variant": "MLX · FP16",
-      "repository": "al-bo/gigaam-v3-e2e-rnnt-mlx",
-      "revision": "9488b39159c6d30f0fbaef1e41459f1e078daf30",
+      "repository": "aystream/GigaAM-v4-e2e-rnnt-mlx",
+      "revision": "d9bf6960e5987a19fc4d4b60544b61c509f4b6e4",
       "license": "MIT",
       "files": [
         {
           "name": "config.json",
-          "url": "https://huggingface.co/al-bo/gigaam-v3-e2e-rnnt-mlx/resolve/9488b39159c6d30f0fbaef1e41459f1e078daf30/config.json",
-          "sha256": "2091108f275146f7729e1cc36a93cbfee11c9cf2f066934d76bbba2d6a013b65",
-          "size": 17487
+          "url": "https://huggingface.co/aystream/GigaAM-v4-e2e-rnnt-mlx/resolve/d9bf6960e5987a19fc4d4b60544b61c509f4b6e4/config.json",
+          "sha256": "7070b6538080b56b63d5f94f482b6d7eab9457dd557ac3af81d34af36a799ee5",
+          "size": 1037
         },
         {
-          "name": "model.safetensors",
-          "url": "https://huggingface.co/al-bo/gigaam-v3-e2e-rnnt-mlx/resolve/9488b39159c6d30f0fbaef1e41459f1e078daf30/model.safetensors",
-          "sha256": "54295fab7b860459949fd16f1481cd67202680ef76d54020591a849026bc2515",
-          "size": 445099810
+          "name": "tokenizer.model",
+          "url": "https://huggingface.co/aystream/GigaAM-v4-e2e-rnnt-mlx/resolve/d9bf6960e5987a19fc4d4b60544b61c509f4b6e4/tokenizer.model",
+          "sha256": "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39",
+          "size": 14686
+        },
+        {
+          "name": "weights.safetensors",
+          "url": "https://huggingface.co/aystream/GigaAM-v4-e2e-rnnt-mlx/resolve/d9bf6960e5987a19fc4d4b60544b61c509f4b6e4/weights.safetensors",
+          "sha256": "bd05e44e75ee645e60675b9b74d9aee02a484914f07bede9cdcbf79466277351",
+          "size": 476350579
         }
       ],
       "backend": "mlx"

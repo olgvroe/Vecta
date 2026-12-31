@@ -874,7 +874,7 @@ import AVFoundation
         closeSpeechAfterActive = false
     }
 
-    /// GigaAM v3 and Parakeet TDT v3 run in the MLX worker (Metal resources are bundled there).
+    /// GigaAM v4 and Parakeet TDT v3 run in the MLX worker (Metal resources are bundled there).
     /// They write the resumable speech checkpoint; finished windows arrive as events.
     private func recognizeWithMLXSpeech(flag: String, mode: String, request: AIProcessingRequest, audio: URL, duration: Double, model: URL, output: URL) async throws {
         await cancelSpeechWarmup()

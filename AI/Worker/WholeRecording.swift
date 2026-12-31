@@ -111,7 +111,7 @@ enum VectaSpeechPipeline {
         let windows=try AIStreamingConfiguration(chunkSeconds:request.speechWindowSeconds.chunk,overlapSeconds:request.speechWindowSeconds.overlap,pauseAware:false).windows(duration:duration)
         let engineName: String
         switch request.selectedSpeechEngine {
-        case .gigaam: engineName = "GigaAM v3 (MLX)"
+        case .gigaam: engineName = "GigaAM v4 (MLX)"
         case .parakeet: engineName = "Parakeet TDT v3 (MLX)"
         case .whisper: engineName = "Whisper"
         }
@@ -138,7 +138,7 @@ enum VectaSpeechPipeline {
         }
         try save(false)
         var whisperLoad=0.0
-        // MLX speech engines (GigaAM v3, Parakeet TDT v3) run in VectaMLX before this process starts.
+        // MLX speech engines (GigaAM v4, Parakeet TDT v3) run in VectaMLX before this process starts.
         if completed < windows.count, request.selectedSpeechEngine.isMLX { throw AIProcessingError.invalidTranscript }
         if completed < windows.count {
         let loadStart=ProcessInfo.processInfo.systemUptime

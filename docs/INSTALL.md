@@ -2,7 +2,7 @@
 
 Native macOS release for Apple Silicon, macOS 15 or later. Intel/iOS are unsupported.
 Models are not inside the DMG: install the models you need explicitly in **Local AI**.
-GigaAM v3 and Parakeet TDT v3 run on MLX with 0 MB idle RAM (~1.1–1.5 GB peak during transcription).
+GigaAM v4 (~0.7 GB peak) and Parakeet TDT v3 (~1.5 GB peak) run on MLX with 0 MB idle RAM.
 Qwen3.5 4B requires at least 8 GB unified memory; Qwen3.5 9B at least 16 GB. Keep free disk
 space for recordings, model downloads and temporary processing.
 
@@ -66,7 +66,7 @@ keeps the app and any current work open; reopen it from the Dock, Settings or th
 status menu. **Command-Q** or **Quit Vecta** explicitly terminates the app. If
 you turn background operation off, closing the window quits Vecta instead.
 
-Speech recognition (GigaAM v3 and Parakeet TDT v3 on MLX) loads on demand in ~1 s and releases memory back to 0 MB RAM immediately after each recording finishes.
+Speech recognition (GigaAM v4 and Parakeet TDT v3 on MLX) loads on demand in ~1 s and releases memory back to 0 MB RAM immediately after each recording finishes.
 
 ### Device, model and recording setup
 

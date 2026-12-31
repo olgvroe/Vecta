@@ -257,7 +257,7 @@ struct NativeGeneralSettings: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "checkmark.circle.fill").foregroundColor(Ink.success).padding(.top, 2)
                         Text(host.speechEngine == .gigaam
-                             ? VL.text("GigaAM v3 загружается за ~1 с, работает в пределах ~1,2 ГБ RAM и сразу освобождает память после завершения (0 МБ в простое).")
+                             ? VL.text("GigaAM v4 загружается за ~1 с, работает в пределах ~0,7 ГБ RAM и сразу освобождает память после завершения (0 МБ в простое).")
                              : VL.text("Parakeet TDT v3 загружается за ~1 с, работает в пределах ~2 ГБ RAM и сразу освобождает память после завершения (0 МБ в простое)."))
                             .font(.system(size: 12)).foregroundColor(Ink.secondary).lineSpacing(3)
                     }
@@ -443,7 +443,7 @@ struct NativeAISettings: View {
         let busy = missing.contains(where: host.isModelBusy)
         let activeModelID = activeEngine == .gigaam ? "gigaam" : "parakeet"
         let installLabel = activeEngine == .gigaam
-            ? VL.text("Установить GigaAM v3 и SpeakerKit")
+            ? VL.text("Установить GigaAM v4 и SpeakerKit")
             : VL.text("Установить Parakeet TDT v3 и SpeakerKit")
         return VStack(alignment:.leading,spacing:14) {
             HStack(alignment:.center,spacing:12) {

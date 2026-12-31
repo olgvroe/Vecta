@@ -115,6 +115,134 @@ final class GigaAMTests: XCTestCase {
     func testSyntheticRNNTCheckpointRunsEndToEnd() throws { try checkSyntheticRun(head: "rnnt") }
     func testSyntheticCTCCheckpointRunsEndToEnd() throws { try checkSyntheticRun(head: "ctc") }
 
+    private func encodeSentencePieceModel(_ pieces: [(String, UInt64)]) -> Data {
+        func varint(_ value: UInt64) -> Data {
+            var v = value, out = Data()
+            while true {
+                var b = UInt8(v & 0x7F); v >>= 7
+                if v != 0 { b |= 0x80 }
+                out.append(b)
+                if v == 0 { break }
+            }
+            return out
+        }
+        var model = Data()
+        for (piece, kind) in pieces {
+            var msg = Data()
+            let utf8 = Data(piece.utf8)
+            msg.append(0x0A); msg.append(varint(UInt64(utf8.count))); msg.append(utf8) // field 1: piece
+            msg.append(0x15); msg.append(contentsOf: [0, 0, 0, 0])                     // field 2: score (float32)
+            msg.append(0x18); msg.append(varint(kind))                                  // field 3: type
+            model.append(0x0A); model.append(varint(UInt64(msg.count))); model.append(msg)
+        }
+        return model
+    }
+
+    func testSentencePieceProtobufParserExtractsPiecesAndControlTokens() throws {
+        let data = encodeSentencePieceModel([("<unk>", 2), ("<s>", 3), ("▁при", 1), ("вет", 1), ("▁AI", 1)])
+        let parsed = try SentencePieceModel.parse(data)
+        XCTAssertEqual(parsed.pieces, ["<unk>", "<s>", "▁при", "вет", "▁AI"])
+        XCTAssertEqual(parsed.controlTokens, [1])
+    }
+
+    func testSyntheticZapformerV4RNNTCheckpointRunsEndToEnd() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gigaam-v4-synthetic-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let features = 16, c1 = 2, c2 = 4, c3 = 4
+        let freqOut = ((features - 1) / 2 - 1) / 2 // 3
+        let d0 = 8, d1 = 12, pred = 6, joint = 5
+        let pieces: [(String, UInt64)] = [("<unk>", 2), ("▁при", 1), ("вет", 1), (".", 1)]
+        let classes = pieces.count + 1
+
+        var w: [String: MLXArray] = [
+            "encoder.encoder_embed.conv1.weight": array([c1, 3, 3, 1]), "encoder.encoder_embed.conv1.bias": array([c1]),
+            "encoder.encoder_embed.conv2.weight": array([c2, 3, 3, c1]), "encoder.encoder_embed.conv2.bias": array([c2]),
+            "encoder.encoder_embed.conv3.weight": array([c3, 3, 3, c2]), "encoder.encoder_embed.conv3.bias": array([c3]),
+            "encoder.encoder_embed.convnext.depthwise_conv.weight": array([c3, 3, 3, 1]), "encoder.encoder_embed.convnext.depthwise_conv.bias": array([c3]),
+            "encoder.encoder_embed.convnext.pointwise_conv1.weight": array([c3 * 3, 1, 1, c3]), "encoder.encoder_embed.convnext.pointwise_conv1.bias": array([c3 * 3]),
+            "encoder.encoder_embed.convnext.pointwise_conv2.weight": array([c3, 1, 1, c3 * 3]), "encoder.encoder_embed.convnext.pointwise_conv2.bias": array([c3]),
+            "encoder.encoder_embed.out.weight": array([d0, c3 * freqOut]), "encoder.encoder_embed.out.bias": array([d0]),
+            "encoder.out_norm.scale": MLXArray(Float(0.2)).asType(.float16),
+            "encoder.out_norm.eps": MLXArray(Float(0.1)).asType(.float16),
+        ]
+
+        let stageSpecs: [(Int, Int, Int, Int, Int, Int, Int)] = [
+            (1, d0, 1, 2, 4, 4, 5),
+            (2, d1, 1, 2, 4, 4, 0),
+            (1, d0, 1, 2, 4, 4, 5),
+        ]
+        for (si, spec) in stageSpecs.enumerated() {
+            let (ds, dim, nLayers, heads, qd, vd, kernel) = spec
+            let sp = "encoder.encoders.\(si)."
+            w[sp + "proj.weight"] = array([dim, d0 * ds])
+            w[sp + "residual_scales"] = array([nLayers + 1])
+            w[sp + "input_scale"] = MLXArray([Float(1.0)]).asType(.float16)
+            for l in 0..<nLayers {
+                let lp = sp + "layers.\(l)."
+                w[lp + "feed_forward1.in_proj.weight"] = array([dim * 2, dim]); w[lp + "feed_forward1.in_proj.bias"] = array([dim * 2])
+                w[lp + "feed_forward1.out_proj.weight"] = array([dim, dim * 2]); w[lp + "feed_forward1.out_proj.bias"] = array([dim])
+                w[lp + "self_attn.in_norm.weight"] = MLXArray([Float](repeating: 1, count: dim)).asType(.float16)
+                w[lp + "self_attn.qk_in_proj.weight"] = array([2 * heads * qd, dim]); w[lp + "self_attn.qk_in_proj.bias"] = array([2 * heads * qd])
+                w[lp + "self_attn.vg_in_proj.weight"] = array([3 * heads * vd, dim]); w[lp + "self_attn.vg_in_proj.bias"] = array([3 * heads * vd])
+                w[lp + "self_attn.out_proj.weight"] = array([dim, heads * vd]); w[lp + "self_attn.out_proj.bias"] = array([dim])
+                w[lp + "norm.weight"] = MLXArray([Float](repeating: 1, count: dim)).asType(.float16)
+                if kernel > 0 {
+                    w[lp + "conv_module.in_proj.weight"] = array([2 * dim, dim]); w[lp + "conv_module.in_proj.bias"] = array([2 * dim])
+                    w[lp + "conv_module.depthwise_conv.weight"] = array([dim, kernel, 1]); w[lp + "conv_module.depthwise_conv.bias"] = array([dim])
+                    w[lp + "conv_module.weighted_mean_weights"] = array([dim])
+                    w[lp + "conv_module.out_proj.weight"] = array([dim, dim]); w[lp + "conv_module.out_proj.bias"] = array([dim])
+                    w[lp + "feed_forward2.in_proj.weight"] = array([dim * 2, dim]); w[lp + "feed_forward2.in_proj.bias"] = array([dim * 2])
+                    w[lp + "feed_forward2.out_proj.weight"] = array([dim, dim * 2]); w[lp + "feed_forward2.out_proj.bias"] = array([dim])
+                }
+            }
+        }
+
+        // RNN-T decoder & joint in FP32 matching aystream/GigaAM-v4-e2e-rnnt-mlx
+        w["decoder.embed.weight"] = array([classes, pred]).asType(.float32)
+        w["decoder.lstm.Wx"] = array([4 * pred, pred]).asType(.float32)
+        w["decoder.lstm.Wh"] = array([4 * pred, pred]).asType(.float32)
+        w["decoder.lstm.bias"] = array([4 * pred]).asType(.float32)
+        w["joint.enc_proj.weight"] = array([joint, d0]).asType(.float32); w["joint.enc_proj.bias"] = array([joint]).asType(.float32)
+        w["joint.pred_proj.weight"] = array([joint, pred]).asType(.float32); w["joint.pred_proj.bias"] = array([joint]).asType(.float32)
+        w["joint.out.weight"] = array([classes, joint], scale: 2).asType(.float32); w["joint.out.bias"] = array([classes]).asType(.float32)
+
+        let config: [String: Any] = [
+            "model_type": "gigaam_mlx", "version": "v4", "architecture": "zapformer",
+            "preprocessor": ["sample_rate": 16000, "n_mels": features, "hop_length": 160, "win_length": 320, "n_fft": 320, "center": false],
+            "encoder": [
+                "in_channels": features, "frontend_channels": "\(c1),\(c2),\(c3)",
+                "downsampling_factor": "1,2,1", "encoder_dim": "\(d0),\(d1),\(d0)",
+                "num_encoder_layers": "1,1,1", "num_heads": "2,2,2",
+                "query_head_dim": "4,4,4", "value_head_dim": "4,4,4",
+                "feedforward_multiple": "2,2,2", "conv_params": "5,0,5", "activation": "SiLU",
+            ],
+            "head": ["type": "rnnt", "mode": "e2e", "num_classes": classes, "pred_hidden": pred, "joint_hidden": joint],
+            "tokenizer": "tokenizer.model",
+        ]
+        try save(arrays: w, url: directory.appendingPathComponent("weights.safetensors"))
+        try JSONSerialization.data(withJSONObject: config).write(to: directory.appendingPathComponent("config.json"))
+        try encodeSentencePieceModel(pieces).write(to: directory.appendingPathComponent("tokenizer.model"))
+
+        let model = try GigaAMModel(directory: directory)
+        XCTAssertEqual(model.configuration.architecture, .zapformer)
+        // Test odd output frame count (1.5s -> 149 mel frames -> 38 subsampled frames) and odd subsampled count (~1.53s -> 152 mel -> 38, 1.49s -> 148 mel -> 37!)
+        for sampleCount in [16000 * 2, 16000 + 7840] {
+            let samples = values(sampleCount, scale: 0.3)
+            let feats = try model.features(samples)
+            let encoded = try model.encode(feats)
+            XCTAssertEqual(encoded.dim(1), d0)
+            XCTAssertTrue(encoded.asType(.float32).asArray(Float.self).allSatisfy(\.isFinite))
+            let words = try model.transcribe(samples)
+            let duration = Double(sampleCount) / 16000.0
+            for word in words {
+                XCTAssertTrue(word.text.hasPrefix(" "))
+                XCTAssertTrue(word.start >= 0 && word.end >= word.start && word.end <= duration + 1e-6)
+            }
+        }
+    }
+
     func testMismatchedCheckpointIsRejected() throws {
         let directory = try writeSyntheticModel(head: "ctc")
         defer { try? FileManager.default.removeItem(at: directory) }

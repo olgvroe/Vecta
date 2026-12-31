@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 — 2026-12-31
+
+### Highlights
+
+- **Native Sber GigaAM v4 (Zapformer E2E RNN-T) on MLX:** Upgraded Vecta's native Swift/MLX Russian speech engine from GigaAM v3 Conformer to the new **GigaAM v4 Zapformer** (`aystream/GigaAM-v4-e2e-rnnt-mlx`, MIT) with inline SentencePiece protobuf parsing and programmatic HTK mel filterbanks (zero external tokenizer dependencies).
+- **Russian + English code-switching & sharper accuracy:** GigaAM v4 handles both Russian and English/IT terminology with punctuation in a single pass, verified for 100% character-for-character parity with Python `gigaam-mlx`.
+- **Native FP16 execution (~0.7 GB peak RAM, ~200× real-time):** Encoder weights stay in native FP16 with per-layer graph evaluation and bounded MLX cache limits — transcribing a 16.5-minute recording in **4.8 s** at **684 MB peak memory footprint** (down from ~1.2 GB in v3) and returning to **0 MB idle** immediately after completion.
+- **Backward-compatible runtime & isolated checkpoints:** Legacy GigaAM v3 Conformer checkpoints remain decodable in `GigaAM.swift`, while new v4 jobs use a dedicated `gigaam-v4-e2e-rnnt-v1` checkpoint policy so v3 and v4 outputs never collide.
+
 ## 1.0.4 — 2026-12-18
 
 ### Fixes

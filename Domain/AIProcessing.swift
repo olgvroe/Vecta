@@ -70,14 +70,14 @@ enum AISpeechEngineID: String, Codable, CaseIterable, Identifiable {
     func modelIDs(diarization: Bool = true) -> [String] { recognitionModelIDs + (diarization ? ["speaker"] : []) }
     var title: String {
         switch self {
-        case .gigaam: return VL.text("GigaAM v3 · русская речь")
+        case .gigaam: return VL.text("GigaAM v4 · русская и английская речь")
         case .parakeet: return VL.text("Parakeet TDT v3 · английский и 24 языка")
         case .whisper: return VL.text("Whisper · архив")
         }
     }
     var shortTitle: String {
         switch self {
-        case .gigaam: return "GigaAM v3"
+        case .gigaam: return "GigaAM v4"
         case .parakeet: return "Parakeet TDT v3"
         case .whisper: return "Whisper"
         }
@@ -85,7 +85,7 @@ enum AISpeechEngineID: String, Codable, CaseIterable, Identifiable {
     var description: String {
         switch self {
         case .gigaam:
-            return VL.text("Модель Сбера GigaAM v3 на MLX. Распознаёт русский язык с пунктуацией, запускается за ~1 с и занимает 0 МБ в простое.")
+            return VL.text("Модель Сбера GigaAM v4 (Zapformer) на MLX. Распознаёт русскую и английскую речь с пунктуацией, запускается за ~1 с и занимает 0 МБ в простое.")
         case .parakeet:
             return VL.text("NVIDIA Parakeet TDT 0.6B v3 на MLX. Высокая точность для английского и 24 европейских языков (включая русский), запускается за ~1 с и занимает 0 МБ в простое.")
         case .whisper:
@@ -347,7 +347,7 @@ struct AIProcessingRequest: Codable, Equatable {
     var speechCheckpointVersion:Int {outputLanguage == nil ? 1:2}
     var speechDecodingPolicy:String {
         switch selectedSpeechEngine {
-        case .gigaam: return "gigaam-v3-e2e-rnnt-v1"
+        case .gigaam: return "gigaam-v4-e2e-rnnt-v1"
         case .parakeet: return "parakeet-tdt-0.6b-v3-v1"
         case .whisper: return outputLanguage == nil ? "forced-ru-v1":"automatic-v1"
         }
@@ -359,7 +359,7 @@ struct AIProcessingRequest: Codable, Equatable {
     func speechCheckpointURL(for output:URL)->URL {
         let name: String
         switch selectedSpeechEngine {
-        case .gigaam: name = "speech-gigaam-v3-"+resultLanguage.rawValue+"-"+audioSHA256
+        case .gigaam: name = "speech-gigaam-v4-"+resultLanguage.rawValue+"-"+audioSHA256
         case .parakeet: name = "speech-parakeet-v3-"+resultLanguage.rawValue+"-"+audioSHA256
         case .whisper: name = outputLanguage == nil ? "speech-v1-"+audioSHA256 : "speech-v2-"+resultLanguage.rawValue+"-auto-"+audioSHA256
         }

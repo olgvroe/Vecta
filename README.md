@@ -1,4 +1,4 @@
-# Vecta 1.0.4
+# Vecta 1.1.0
 
 **I accidentally invented Meat Proxy 2.0.**
 
@@ -110,7 +110,7 @@ Turning off **Library indexing and AI search** in **Settings → Processing** el
 Models are never bundled inside the `.dmg`. You install only the ones you want inside **Local AI**:
 
 - **NVIDIA Parakeet TDT 0.6B v3 (MLX)** (CC-BY-4.0): default for English and 24 European languages, punctuated with word-level timestamps (~1 s cold start, ~1.5 GB peak RAM, **0 MB idle**).
-- **Sber GigaAM v3 (MLX)** (MIT): dedicated Russian speech recognition with punctuation (~1 s cold start, ~1.2 GB peak RAM, **0 MB idle**).
+- **Sber GigaAM v4 (MLX)** (MIT): Russian & English speech recognition (Zapformer E2E RNN-T, native FP16) with punctuation (~1 s cold start, ~0.7 GB peak RAM, **0 MB idle**).
 - **SpeakerKit**: global speaker diarization and local voice embedding profiles shared by both engines.
 - **Qwen 3.5 4B / 9B (MLX)**: optional local text summaries, visual summaries, and recording Q&A.
 
